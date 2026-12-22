@@ -8,6 +8,7 @@ Daily Push Agent - 每日推送代理
 import sys
 import os
 import math
+import time
 import re
 import json
 import urllib.parse
@@ -1047,7 +1048,7 @@ def _normalize_identity_text(value: Any) -> str:
     return re.sub(r"[^a-z0-9]+", " ", str(value or "").lower()).strip()
 
 
-def get_user_handled_paper_keys(user_id: str) -> Dict[str, Set[str]]:
+def get_user_handled_paper_keys(user_id: str, *, include_pushed: bool = False) -> Dict[str, Set[str]]:
     """Return paper identities this user has already acted on.
 
     The fallback pool should avoid papers the user explicitly selected,
@@ -1061,9 +1062,9 @@ def get_user_handled_paper_keys(user_id: str) -> Dict[str, Set[str]]:
         FROM behavior_logs bl
         JOIN papers p ON p.id = bl.paper_id
         WHERE bl.user_id = ?
-          AND bl.action IN ('selected', 'skipped', 'created_report')
+          AND (bl.action IN ('selected', 'skipped', 'created_report') OR (? AND bl.action = 'pushed'))
         """,
-        (user_id,),
+        (user_id, include_pushed),
     )
     rows = cursor.fetchall()
     conn.close()
@@ -1085,9 +1086,11 @@ def get_user_handled_paper_keys(user_id: str) -> Dict[str, Set[str]]:
     return keys
 
 
-def filter_user_handled_papers(user_id: str, papers: List[Dict]) -> tuple[List[Dict], int]:
-    """Remove fallback candidates already selected/skipped/read by the user."""
-    handled = get_user_handled_paper_keys(user_id)
+def filter_user_handled_papers(
+    user_id: str, papers: List[Dict], *, include_pushed: bool = False
+) -> tuple[List[Dict], int]:
+    """Optionally exclude previous recommendations as well as user actions."""
+    handled = get_user_handled_paper_keys(user_id, include_pushed=include_pushed)
     filtered: List[Dict] = []
     dropped = 0
     for paper in papers:
@@ -1143,6 +1146,23 @@ def build_relaxed_fallback_scores(
     return candidates[: max(1, int(top_k))]
 
 
+def topic_queries(profile: Dict) -> List[List[str]]:
+    """Build one bounded phrase group per direction, avoiding duplicate spellings."""
+    keys = list(profile.get("topic_weights") or profile.get("core_directions") or {})[:10]
+    if not _env_bool("PAPERFLOW_EXPAND_TOPICS"):
+        return [[re.sub(r'[,|:"!]', " ", key).strip()] for key in keys]
+    groups = []
+    for entry in expand_direction_terms(keys).values():
+        phrases = {}
+        for term in entry["paper_terms"]:
+            phrase = re.sub(r"[^\w -]", " ", term).strip()
+            if phrase:
+                phrases.setdefault(phrase.lower().replace("-", " "), phrase)
+        if phrases:
+            groups.append(list(phrases.values())[:12])
+    return groups
+
+
 def fetch_and_process_papers(
     days: int = 1,
     arxiv_categories: List[str] = None,
@@ -1155,6 +1175,8 @@ def fetch_and_process_papers(
     limit_per_source: int = DEFAULT_LIMIT_PER_SOURCE,
     target_date: Optional[str] = None,
     progress_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
+    openalex_queries: Optional[List[List[str]]] = None,
+    arxiv_queries: Optional[List[List[str]]] = None,
 ) -> List[Dict]:
     """
     从多个数据源抓取并处理论文
@@ -1234,7 +1256,20 @@ def fetch_and_process_papers(
         # measured 13.1s for 4 categories against ~1.1s for one. executor.map
         # preserves category order so downstream dedup stays deterministic.
         max_workers = min(_env_positive_int("PAPERFLOW_MAX_CONCURRENCY", default=5), len(arxiv_categories))
-        if len(arxiv_categories) > 1 and max_workers > 1:
+        if arxiv_queries:
+            # Space requests on the public API. Topic searches span all categories.
+            results = []
+            for phrases in arxiv_queries:
+                found = arxiv_fetcher.fetch_topic_by_date(phrases, start_date, end_date, per_category_limit)
+                found = [p for p in found if _paper_date_in_window(p, start_day, end_day)]
+                print(f"arXiv topic {phrases[0]}: {len(found)}")
+                results.append(found)
+                time.sleep(3)
+            for index, category in enumerate(arxiv_categories):
+                if index:
+                    time.sleep(3)
+                results.append(fetch_one_category(category))
+        elif len(arxiv_categories) > 1 and max_workers > 1:
             with ThreadPoolExecutor(max_workers=max_workers) as executor:
                 results = list(executor.map(fetch_one_category, arxiv_categories))
         else:
@@ -1353,6 +1388,18 @@ def fetch_and_process_papers(
         source_jobs.append(("Semantic Scholar", run_semantic_scholar))
     if enable_custom_rss:
         source_jobs.append(("Custom RSS", run_custom_rss))
+    if openalex_queries:
+        def run_openalex() -> List[Dict]:
+            start_day = end_day - timedelta(days=max(days, 1) - 1)
+            papers = journal_fetcher.fetch_openalex_topics(
+                openalex_queries, start_day.isoformat(), end_day.isoformat(), limit_per_source
+            )
+            print(f"Fetched {len(papers)} papers from OpenAlex")
+            emit_fetched("openalex", papers)
+            emit({"phase": "source_complete", "source": "openalex", "count": len(papers)})
+            return papers
+
+        source_jobs.append(("OpenAlex", run_openalex))
 
     def run_source(job: Tuple[str, Callable[[], List[Dict]]]) -> List[Dict]:
         label, fetcher = job
@@ -1406,14 +1453,21 @@ def fetch_and_process_papers(
             except Exception as e:
                 print(f"  OpenReview fallback fetch error: {e}")
 
-    # 去重（基于标题）
-    seen_titles = set()
+    # The same preprint can arrive via a topic search, a category and OpenAlex.
+    seen = set()
     unique_papers = []
     for paper in all_papers:
-        title = paper.get("title", "")
-        if title and title not in seen_titles:
-            seen_titles.add(title)
+        title = re.sub(r"\W+", "", (paper.get("title") or "").casefold())
+        if not title:
+            continue
+        identities = {("title", title)}
+        if paper.get("arxiv_id"):
+            identities.add(("arxiv", _normalize_arxiv_key(paper["arxiv_id"])))
+        if paper.get("doi"):
+            identities.add(("doi", paper["doi"].strip().lower()))
+        if seen.isdisjoint(identities):
             unique_papers.append(paper)
+        seen.update(identities)
 
     print(f"Total unique papers after deduplication: {len(unique_papers)}")
     emit({"phase": "deduplicated", "count": len(unique_papers)})
@@ -1446,8 +1500,20 @@ def sort_and_categorize(
         except Exception as exc:
             print(f"  Progress callback error: {exc}")
 
+    directions = expand_direction_terms(profile.get("topic_weights") or {}) if _env_bool("PAPERFLOW_EXPAND_TOPICS") else {}
+    def search_text(value: str) -> str:
+        return " " + re.sub(r"[\W_]+", " ", value.casefold().replace("optimisation", "optimization")).strip() + " "
+
+    terms = {
+        key: {search_text(t) for t in entry["paper_terms"] + entry["aliases"] if t.strip()}
+        for key, entry in directions.items()
+    }
     result = []
     for paper in papers:
+        if terms:
+            text = search_text(f"{paper.get('title', '')} {paper.get('abstract', '')}")
+            matches = [key for key, phrases in terms.items() if any(p in text for p in phrases)]
+            paper["topics"] = dedupe_preserve_order(list(paper.get("topics") or []) + matches)
         score = calculate_paper_score(paper, profile, weights)
         relevance_signal = compute_relevance_signal(paper, profile)
         drift_bonus, drift_topics = compute_drift_bonus(paper, profile, weights)
@@ -1722,6 +1788,7 @@ def daily_push(
     send_to_feishu: bool = False,
     feishu_chat_id: str = None,  # 飞书群 ID（可选，用于多角色）
     progress_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
+    new_only: bool = False,
 ):
     """
     执行每日推送
@@ -1785,7 +1852,12 @@ def daily_push(
         weights["paperflow_daily_limit"] = resolved_push_limit
 
     # 3. 从多个数据源抓取论文
+    queries = topic_queries(profile)
+    openalex_queries = queries if _env_bool("PAPERFLOW_ENABLE_OPENALEX") else []
+    arxiv_queries = queries if _env_bool("PAPERFLOW_EXPAND_TOPICS") else []
     papers = fetch_and_process_papers(
+        openalex_queries=openalex_queries,
+        arxiv_queries=arxiv_queries,
         days=days,
         arxiv_categories=arxiv_categories,
         conferences=conferences,
@@ -1799,6 +1871,10 @@ def daily_push(
         progress_callback=progress_callback,
     )
     print(f"Fetched {len(papers)} papers from all sources")
+
+    if new_only:
+        papers, dropped = filter_user_handled_papers(user_id, papers, include_pushed=True)
+        print(f"Excluded {dropped} previously recommended or handled papers")
 
     if not papers:
         print("No papers fetched, skipping push")
@@ -1815,12 +1891,14 @@ def daily_push(
 
     fallback_days = max(EMPTY_PUSH_FALLBACK_DAYS, int(days or 1))
     allow_stale_fallback = _env_bool(ALLOW_STALE_DAILY_FALLBACK_ENV, default=False)
-    if allow_stale_fallback and not scored_papers and int(days or 1) < fallback_days:
+    if not new_only and allow_stale_fallback and not scored_papers and int(days or 1) < fallback_days:
         print(
             f"No papers passed strict filtering for {days} day(s); "
             f"trying {fallback_days}-day unhandled fallback..."
         )
         fallback_papers = fetch_and_process_papers(
+            openalex_queries=openalex_queries,
+            arxiv_queries=arxiv_queries,
             days=fallback_days,
             arxiv_categories=arxiv_categories,
             conferences=[],
@@ -1868,6 +1946,10 @@ def daily_push(
         if fallback_scored:
             papers = fallback_papers
             scored_papers = fallback_scored
+
+    if new_only and not scored_papers:
+        print("No new matches; keeping the last recommendation list")
+        return
 
     # 5. 生成推送卡片
     date_str = datetime.now().strftime("%m-%d")

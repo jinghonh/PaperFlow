@@ -241,7 +241,11 @@ def _paper_arxiv_id(paper: Dict[str, Any], metadata: Optional[Dict[str, Any]] = 
     if explicit:
         return _extract_arxiv_id(explicit) or explicit
     for key in ("paper_url", "url", "pdf_url", "source_url"):
-        arxiv_id = _extract_arxiv_id(paper.get(key) or metadata.get(key))
+        # DOI suffixes such as 2025.102196 are not arXiv identifiers.
+        url = str(paper.get(key) or metadata.get(key) or "")
+        if not re.search(r"(?:^|[/.])arxiv\.org/(?:abs|pdf)/|10\.48550/arxiv\.", url, re.I):
+            continue
+        arxiv_id = _extract_arxiv_id(url)
         if arxiv_id:
             return arxiv_id
     return ""
@@ -1217,6 +1221,10 @@ def _configured_daily_limit(value: Any = None) -> int:
     return _to_positive_int(value, 30)
 
 
+def _candidate_limit(daily_limit: int) -> int:
+    return max(daily_limit, _env_int("PAPERFLOW_CANDIDATE_LIMIT", daily_limit, max_value=1000))
+
+
 def _configured_relevance_threshold() -> int:
     return int(_to_float(_env_text("PAPERFLOW_RELEVANCE_THRESHOLD", "60"), 60))
 
@@ -1246,7 +1254,7 @@ def _daily_cache_matches_settings(
         cached_daily_limit = -1
     if cached_daily_limit != int(limit_per_source):
         return False
-    if int(_to_float(metadata.get("limit_per_source"), -1)) != int(limit_per_source):
+    if int(_to_float(metadata.get("limit_per_source"), -1)) != _candidate_limit(limit_per_source):
         return False
     if int(_to_float(metadata.get("relevance_threshold"), -1)) != _configured_relevance_threshold():
         return False
@@ -2078,6 +2086,7 @@ def run_daily_push(
     journals: Optional[Iterable[Any]] = None,
     target_date: Optional[str] = None,
     progress_callback: Optional[Any] = None,
+    new_only: bool = False,
 ) -> Dict[str, Any]:
     sources = _configured_daily_sources(
         arxiv_categories=arxiv_categories,
@@ -2093,11 +2102,12 @@ def run_daily_push(
         custom_rss_urls=sources["custom_rss_urls"],
         enable_semantic_scholar=sources["enable_semantic_scholar"],
         enable_custom_rss=sources["enable_custom_rss"],
-        limit_per_source=_configured_daily_limit(limit_per_source),
+        limit_per_source=_candidate_limit(_configured_daily_limit(limit_per_source)),
         push_limit=_configured_daily_limit(limit_per_source),
         target_date=_normalize_push_date(target_date) if target_date else None,
         send_to_feishu=False,
         progress_callback=progress_callback,
+        new_only=new_only,
     )
     push = None
     if isinstance(result, dict) and result.get("push_id"):

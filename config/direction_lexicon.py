@@ -16,6 +16,7 @@ import json
 import os
 import re
 from datetime import datetime
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional
 
@@ -103,6 +104,52 @@ def _default_entry(
 
 
 BUILTIN_DIRECTION_REGISTRY: Dict[str, Dict[str, Any]] = {
+    "expensive-dynamic-multi-objective-optimization": _default_entry(
+        "expensive-dynamic-multi-objective-optimization",
+        name="Expensive Dynamic Multi-Objective Optimization", name_cn="昂贵动态多目标优化",
+        paper_terms=[
+            "expensive dynamic multi-objective optimization", "expensive dynamic multiobjective optimization",
+            "dynamic expensive multi-objective optimization", "dynamic expensive multiobjective optimization",
+            "surrogate-assisted dynamic multi-objective optimization", "surrogate-assisted dynamic multiobjective optimization",
+        ],
+    ),
+    "expensive-multi-objective-optimization": _default_entry(
+        "expensive-multi-objective-optimization",
+        name="Expensive Multi-Objective Optimization", name_cn="昂贵多目标优化",
+        paper_terms=[
+            "expensive multi-objective optimization", "expensive multiobjective optimization",
+            "surrogate-assisted multi-objective optimization", "surrogate-assisted multiobjective optimization",
+            "multi-objective Bayesian optimization", "multiobjective Bayesian optimization",
+            "Bayesian multi-objective optimization", "expected hypervolume improvement",
+        ],
+    ),
+    "dynamic-multi-objective-optimization": _default_entry(
+        "dynamic-multi-objective-optimization",
+        name="Dynamic Multi-Objective Optimization", name_cn="动态多目标优化",
+        paper_terms=[
+            "dynamic multi-objective optimization", "dynamic multiobjective optimization",
+            "dynamic multi-objective evolutionary", "dynamic multiobjective evolutionary",
+            "time-varying multi-objective optimization", "time-varying multiobjective optimization",
+            "dynamic Pareto front", "dynamic Pareto set",
+        ],
+    ),
+    "reachable-set": _default_entry(
+        "reachable-set", name="Reachable Set", name_cn="可达集",
+        paper_terms=[
+            "reachable set", "reachable sets", "reachability analysis", "reachability computation",
+            "reachability tube", "reachable tube", "Hamilton-Jacobi reachability",
+            "backward reachability", "forward reachability", "reach set", "reach sets", "flowpipe",
+        ],
+    ),
+    "neural-operator": _default_entry(
+        "neural-operator", name="Neural Operator", name_cn="神经算子",
+        aliases=["operadores neuronales de Fourier"],
+        paper_terms=[
+            "neural operator", "neural operators", "Fourier neural operator", "operator learning",
+            "deep operator network", "deep operator networks", "DeepONet", "DeepONets",
+            "physics-informed operator", "graph neural operator",
+        ],
+    ),
     "gui-agent": _default_entry(
         "gui-agent",
         name="GUI Agent",
@@ -463,6 +510,20 @@ def load_lexicon() -> Dict[str, Dict[str, Any]]:
     return lexicon
 
 
+@lru_cache(maxsize=2)
+def _cached_registry(path: Path, mtime: int) -> Dict[str, Dict[str, Any]]:
+    return load_lexicon()
+
+
+def _read_registry() -> Dict[str, Dict[str, Any]]:
+    """Share the read-only registry across papers; keep load_lexicon mutable for editors."""
+    try:
+        stamp = LEXICON_PATH.stat().st_mtime_ns
+    except FileNotFoundError:
+        stamp = 0
+    return _cached_registry(LEXICON_PATH, stamp)
+
+
 def save_lexicon(lexicon: Dict[str, Any]) -> bool:
     try:
         normalized = {
@@ -557,7 +618,7 @@ def resolve_canonical_direction(
     if not normalized_lookup:
         return None
 
-    current_lexicon = lexicon or load_lexicon()
+    current_lexicon = lexicon or _read_registry()
     for canonical_name, entry in current_lexicon.items():
         for match_field, raw_term in _iter_match_terms(entry, include_paper_terms=include_paper_terms):
             if _normalize_lookup_key(raw_term) == normalized_lookup:
@@ -590,7 +651,7 @@ def expand_direction_terms(
     *,
     lexicon: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Dict[str, Any]]:
-    current_lexicon = lexicon or load_lexicon()
+    current_lexicon = lexicon or _read_registry()
     expanded: Dict[str, Dict[str, Any]] = {}
     for direction in canonical_directions:
         resolved = resolve_canonical_direction(direction, lexicon=current_lexicon, include_paper_terms=True)
@@ -615,7 +676,7 @@ def canonicalize_direction_terms(
     include_paper_terms: bool = True,
     keep_unknown: bool = True,
 ) -> List[str]:
-    current_lexicon = lexicon or load_lexicon()
+    current_lexicon = lexicon or _read_registry()
     canonical_terms: List[str] = []
     seen = set()
 

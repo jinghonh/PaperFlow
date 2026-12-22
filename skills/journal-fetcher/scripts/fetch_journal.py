@@ -15,6 +15,7 @@ Journal Fetcher - 期刊论文抓取
 import os
 import json
 import logging
+import time
 
 # feedparser ships in the optional [fetch] extra, so a base `pip install
 # paperflow` does not have it. Importing it unguarded made this module fail at
@@ -763,6 +764,10 @@ def _fetch_openalex_metadata(doi: str) -> Dict[str, Any]:
     except Exception:
         return {}
 
+    return _openalex_metadata(work, doi)
+
+
+def _openalex_metadata(work: Dict[str, Any], doi: str = "") -> Dict[str, Any]:
     authors = []
     for authorship in work.get("authorships") or []:
         author_name = _clean_html_text(((authorship or {}).get("author") or {}).get("display_name"))
@@ -788,10 +793,66 @@ def _fetch_openalex_metadata(doi: str) -> Dict[str, Any]:
         ),
         "venue": _clean_html_text(
             primary_source.get("display_name")
-            or work.get("primary_location", {}).get("raw_source_name")
+            or primary_location.get("raw_source_name")
         ),
         "publish_date": str(work.get("publication_date") or "").strip(),
     }
+
+
+def fetch_openalex_topics(queries: List[List[str]], start: str, end: str, limit: int) -> List[Dict]:
+    """Balance title matches across profile topics in the requested publication window."""
+    if not queries or limit < 1:
+        return []
+    per_topic = min(100, (limit + len(queries) - 1) // len(queries))
+    papers = []
+    seen = set()
+    for index, phrases in enumerate(queries):
+        # Broad Boolean searches share an OpenAlex limit of one request per second.
+        if index:
+            time.sleep(1.1)
+        expression = " OR ".join(f'"{term}"' for term in phrases if term)
+        if not expression:
+            continue
+        try:
+            params = {
+                "filter": (
+                    f'title.search:{expression},from_publication_date:{start},to_publication_date:{end},'
+                    'type:article|preprint|review,is_retracted:false,has_doi:true'
+                ),
+                "sort": "publication_date:desc",
+                "per_page": per_topic,
+                "select": "id,doi,title,publication_date,abstract_inverted_index,authorships,primary_location,best_oa_location",
+            }
+            with _create_http_session() as session:
+                response = session.get(
+                    "https://api.openalex.org/works", params=params,
+                    headers=DEFAULT_REQUEST_HEADERS, timeout=JOURNAL_REQUEST_TIMEOUT,
+                )
+            response.raise_for_status()
+            works = response.json().get("results") or []
+        except (requests.RequestException, ValueError) as exc:
+            logging.warning("OpenAlex topic request failed for %s: %s", phrases[0], type(exc).__name__)
+            if getattr(exc, "response", None) is not None and exc.response.status_code == 429:
+                break
+            continue
+        for work in works:
+            paper = _openalex_metadata(work)
+            if not paper["doi"] or paper["doi"].lower().startswith("10.5281/zenodo."):
+                continue
+            key = re.sub(r"\W+", "", paper["title"].casefold())
+            if not key or key in seen or not start <= paper["publish_date"] <= end:
+                continue
+            seen.add(key)
+            doi = paper["doi"]
+            url = f"https://doi.org/{doi}"
+            paper.update(source="openalex", url=url, categories=["OpenAlex"])
+            arxiv = re.search(r"(?:arxiv\.org/abs/|10\.48550/arxiv\.)(\d{4}\.\d{4,5})",
+                              doi + " " + paper["landing_page_url"], re.I)
+            if arxiv:
+                paper.update(arxiv_id=arxiv[1], url=f"https://arxiv.org/abs/{arxiv[1]}",
+                             pdf_url=f"https://arxiv.org/pdf/{arxiv[1]}")
+            papers.append(paper)
+    return papers[:limit]
 
 
 def _fetch_open_access_source_detail(url: Any) -> Dict[str, Any]:

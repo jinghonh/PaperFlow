@@ -2328,6 +2328,7 @@
     if (!push?.push_id) return ui().papers.pushEmpty;
     const parts = [];
     if (options.fromCache) parts.push(ui().papers.recentCache);
+    if (metadata.fetch_days > 14) parts.push(state.locale === "zh" ? "历史检索" : "Historical search");
     parts.push(`${ui().papers.batch} ${push.push_id}`);
     parts.push(push.push_time || ui().common.localTime);
     parts.push(ui().papers.recommendations(papers.length));
@@ -2337,6 +2338,7 @@
       parts.push(ui().papers.threshold(metadata.relevance_threshold));
     }
     const sourceParts = [
+      papers.some((paper) => paper.source === "openalex") ? "OpenAlex" : "",
       metadata.arxiv_categories?.length ? `arXiv ${metadata.arxiv_categories.length}` : "",
       metadata.conferences?.length ? ui().papers.conferenceCount(metadata.conferences.length) : "",
       metadata.journals?.length ? ui().papers.journalCount(metadata.journals.length) : "",
@@ -2373,7 +2375,16 @@
       const isReading = state.paperReading.has(reportKey);
       const score = normalizeScore(paper.score ?? paper.relevance ?? paper.relevance_score ?? 80);
       const tags = paperDisplayTags(paper);
+      if (paper.publish_date) tags.push(String(paper.publish_date).slice(0, 10));
       const title = paper.title || "Untitled Paper";
+      const sourceUrl = paper.paper_url || paper.url || paper.abs_url || paper.pdf_url;
+      const hasSource = /^https?:\/\//i.test(sourceUrl || "");
+      const titleHtml = hasSource
+        ? `<a href="${escapeHtml(sourceUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(title)}</a>`
+        : escapeHtml(title);
+      const abstract = paper.abstract || paper.summary || (hasSource
+        ? (state.locale === "zh" ? "来源未提供摘要，点击标题查看原文。" : "No abstract available. Open the title to view the source.")
+        : "");
       // Each action button names its paper so a screen reader announces
       // "not interested, <title>" instead of three bare verbs per card.
       const actionLabel = (verb) => escapeHtml(`${verb} — ${title}`);
@@ -2381,9 +2392,9 @@
         <article class="paper-card" role="listitem" tabindex="-1" data-paper-number="${number}" aria-label="${escapeHtml(`#${number} ${title}`)}">
           <div class="score-ring" style="--score: ${Math.min(score, 100)}%">${score}%</div>
           <div class="paper-content">
-            <h3>${escapeHtml(title)}</h3>
+            <h3>${titleHtml}</h3>
             <p class="paper-authors">${escapeHtml(Array.isArray(paper.authors) ? paper.authors.join(", ") : (paper.authors || paper.author || ui().papers.authorPending))}</p>
-            <p class="paper-abstract">${escapeHtml(paper.abstract || paper.summary || "")}</p>
+            <p class="paper-abstract">${escapeHtml(abstract)}</p>
             <div class="paper-tags">
               ${tags.map((tag) => `<span>${escapeHtml(tag)}</span>`).join("")}
             </div>

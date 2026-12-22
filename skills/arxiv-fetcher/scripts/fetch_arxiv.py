@@ -23,6 +23,11 @@ DEFAULT_REQUEST_HEADERS = {"User-Agent": "PaperFlow/0.1 ArxivFetcher"}
 
 # arXiv 类别映射
 CATEGORIES = {
+    "cs.NE": "Neural and Evolutionary Computing",
+    "math.OC": "Optimization and Control",
+    "cs.SY": "Systems and Control",
+    "cs.RO": "Robotics",
+    "math.NA": "Numerical Analysis",
     "cs.AI": "Artificial Intelligence",
     "cs.LG": "Machine Learning",
     "cs.CL": "Computation and Language",
@@ -178,6 +183,17 @@ def fetch_recent_list_page(category: str, limit: int = 100) -> List[Dict]:
         return []
 
 
+def fetch_topic_by_date(phrases: List[str], start_date: str, end_date: str, limit: int) -> List[Dict]:
+    """Search across categories, including abstracts of papers with generic titles."""
+    clauses = [
+        f'{field}:"{phrase}"' for phrase in phrases for field in ("ti", "abs")
+    ]
+    if not clauses:
+        return []
+    window = f"submittedDate:[{start_date}0000 TO {end_date}2359]"
+    return _fetch_arxiv_query(f"({' OR '.join(clauses)}) AND {window}", limit)
+
+
 def fetch_by_date(
     start_date: str,
     end_date: str,
@@ -202,9 +218,9 @@ def fetch_by_date(
     if categories:
         cat_query = " OR ".join([f"cat:{cat}" for cat in categories])
         # arXiv 日期格式：[YYYYMMDDHHMMSS TO YYYYMMDDHHMMSS]
-        search_query = f"({cat_query}) AND submittedDate:[{start_date}000000 TO {end_date}235959]"
+        search_query = f"({cat_query}) AND submittedDate:[{start_date}0000 TO {end_date}2359]"
     else:
-        search_query = f"submittedDate:[{start_date}000000 TO {end_date}235959]"
+        search_query = f"submittedDate:[{start_date}0000 TO {end_date}2359]"
 
     return _fetch_arxiv_query(search_query, limit, max_retries=max_retries)
 
