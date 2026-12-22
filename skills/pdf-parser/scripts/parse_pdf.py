@@ -134,7 +134,6 @@ PDF_PARSER_OCR_DPI = int(os.environ.get("PDF_PARSER_OCR_DPI", "220"))
 PDF_PARSER_OCR_MAX_PAGES = int(os.environ.get("PDF_PARSER_OCR_MAX_PAGES", "12"))
 PDF_PARSER_OCR_LANG = os.environ.get("PDF_PARSER_OCR_LANG", "eng")
 
-_EMBEDDING_SERVICE = None
 _OCR_ENGINE = None
 
 
@@ -335,17 +334,10 @@ def _extract_text_from_pdf_with_ocr(pdf_path: str) -> str:
 
 
 def _get_embedding_service():
-    global _EMBEDDING_SERVICE
-    if _EMBEDDING_SERVICE is not None:
-        return _EMBEDDING_SERVICE
-
     try:
-        embedding_module = importlib.import_module("skills.embedding.scripts.embed")
-        _EMBEDDING_SERVICE = embedding_module.get_embedding_service()
+        return importlib.import_module("skills.embedding.scripts.embed").get_embedding_service()
     except Exception:
-        _EMBEDDING_SERVICE = False
-
-    return _EMBEDDING_SERVICE or None
+        return None
 
 
 def score_semantic_direction_confidence(similarity: float) -> float:

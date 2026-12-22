@@ -291,7 +291,7 @@ def test_process_feedback_triggers_reading_report_generation_for_selected_papers
     assert captured["report_kwargs"]["use_chat_id"] is True
 
 
-def test_create_reading_reports_for_selection_passes_actual_paper_ids():
+def test_create_reading_reports_for_selection_passes_push_positions():
     captured = {}
 
     class FakeReadingAgent:
@@ -324,7 +324,8 @@ def test_create_reading_reports_for_selection_passes_actual_paper_ids():
     finally:
         feedback_agent.importlib.import_module = original_import
 
-    assert captured["paper_ids"] == [81, 82]
+    assert captured["paper_ids"] == [1, 3]
+    assert [p["id"] for p in captured["papers"]] == [81, 83, 82]
 
 
 def test_process_feedback_skips_reading_report_generation_when_feishu_send_disabled(

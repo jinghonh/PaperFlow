@@ -827,12 +827,9 @@ class FeishuEventHandler:
         """
         import json
         try:
-            # 项目根目录是 PaperFlow 仓库根，data/roles.json 相对于项目根目录
-            project_root = os.path.normpath(os.path.join(
-                os.path.dirname(os.path.abspath(__file__)),
-                "..", "..", "..", ".."  # deployments/feishu/webhook-server/scripts -> repo root
-            ))
-            roles_path = os.path.join(project_root, "data", "roles.json")
+            from paperflow import roles
+
+            roles_path = roles.roles_path()
             logger.info(f"Looking for roles.json at: {roles_path}")
             with open(roles_path, 'r', encoding='utf-8') as f:
                 roles_data = json.load(f)

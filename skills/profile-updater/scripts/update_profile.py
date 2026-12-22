@@ -20,6 +20,8 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 
+from paperflow.providers import load_provider_config
+
 direction_lexicon = __import__("config.direction_lexicon", fromlist=["dummy"])
 canonicalize_direction_terms = direction_lexicon.canonicalize_direction_terms
 canonicalize_weight_mapping = direction_lexicon.canonicalize_weight_mapping
@@ -56,7 +58,7 @@ def _get_env_float(name: str, default: float) -> float:
 
 
 def _configured_embedding_dimensions() -> int:
-    return _get_env_int("EMBEDDING_DIMENSIONS", 768)
+    return load_provider_config().embed_dimensions
 
 
 def _drift_config() -> Dict[str, float]:
@@ -533,7 +535,7 @@ def _latest_topic_activity_days(
 ) -> Dict[str, int]:
     latest_seen: Dict[str, datetime] = {}
     for entry in reading_history or []:
-        if str(entry.get("action") or "").strip().lower() != "selected":
+        if entry.get("action") not in {"selected", "reading_signal_strong", "reading_signal_weak"}:
             continue
         entry_time = _safe_iso_datetime(entry.get("selected_at"), fallback=now)
         entry_topics = canonicalize_direction_terms(entry.get("topics", []), keep_unknown=True)
@@ -570,26 +572,34 @@ def _apply_real_user_inactivity_decay(profile: Dict[str, Any], *, now: datetime)
     core_directions = canonicalize_weight_mapping(updated.get("core_directions", {}))
     topic_weights = canonicalize_weight_mapping(updated.get("topic_weights", {}))
     must_read = copy.deepcopy(updated.get("must_read", {}) or {})
-    must_keywords = canonicalize_direction_terms(must_read.get("keywords", []), keep_unknown=True)
-
-    for topic in list(core_directions.keys()):
+    # Older histories do not record topics. Give unseen directions an
+    # observation window instead of treating missing evidence as 15 days idle.
+    initial_days = _days_since(updated.get("created_at"), now)
+    prior_penalties = updated.get("inactivity_penalties") or {}
+    penalties = {}
+    for topic in core_directions:
         if topic in protected_topics:
             continue
-        inactive_days = activity_days.get(topic, strong_days + 1)
-        if inactive_days >= strong_days:
-            core_directions[topic] = round(max(0.10, float(core_directions.get(topic, 0.0)) - 0.20), 4)
-            topic_weights[topic] = round(max(0.10, float(topic_weights.get(topic, 0.0)) - 0.20), 4)
-        elif inactive_days >= observing_days:
-            core_directions[topic] = round(max(0.10, float(core_directions.get(topic, 0.0)) - 0.08), 4)
-            topic_weights[topic] = round(max(0.10, float(topic_weights.get(topic, 0.0)) - 0.08), 4)
+        inactive_days = activity_days.get(topic, initial_days)
+        stage = 0.20 if inactive_days >= strong_days else 0.08 if inactive_days >= observing_days else 0.0
+        # Charge the increment only once, even on a busy day with many replies.
+        delta = max(0.0, stage - float(prior_penalties.get(topic, 0.0)))
+        if stage:
+            penalties[topic] = stage
+        if delta:
+            for weights in (core_directions, topic_weights):
+                if topic in weights:
+                    weights[topic] = round(max(0.10, float(weights[topic]) - delta), 4)
+    updated["inactivity_penalties"] = penalties
 
+    pinned = set(updated.get("manual_must_read_keywords") or [])
     trimmed_keywords = []
-    for keyword in must_keywords:
-        if keyword in protected_topics:
-            trimmed_keywords.append(keyword)
-            continue
-        inactive_days = activity_days.get(keyword, strong_days + 1)
-        if inactive_days < strong_days:
+    for keyword in must_read.get("keywords", []):
+        topics = canonicalize_direction_terms([keyword], keep_unknown=True)
+        if keyword in pinned or not topics or any(
+            topic in protected_topics or activity_days.get(topic, initial_days) < strong_days
+            for topic in topics
+        ):
             trimmed_keywords.append(keyword)
 
     updated["core_directions"] = canonicalize_weight_mapping(core_directions)
@@ -741,6 +751,9 @@ def _hash_topic_vector(topic: str, target_dim: int) -> List[float]:
 
 
 def _explicit_prior_vector(profile: Dict[str, Any], target_dim: int) -> List[float]:
+    if profile.get("interest_vector_model"):
+        prior = profile.get("explicit_interest_vector") or profile.get("interest_vector") or []
+        return _resize_vector(prior, target_dim)
     components: List[Tuple[str, float]] = []
     for topic, weight in (profile.get("core_directions") or {}).items():
         if float(weight or 0.0) > 0:
@@ -1074,6 +1087,13 @@ def update_profile_with_reading_signal(
     return updated
 
 
+def interest_similarity(paper: Dict, profile: Dict) -> float:
+    """Only compare vectors in the same model space, even at equal dimension."""
+    if paper.get("embedding_model") != profile.get("interest_vector_model"):
+        return 0.0
+    return max(0.0, cosine_similarity(paper.get("embedding") or [], profile.get("interest_vector") or []))
+
+
 def calculate_paper_score(
     paper: Dict,
     profile: Dict,
@@ -1097,13 +1117,7 @@ def calculate_paper_score(
             "bonus_must_read": 0.15,
         }
 
-    interest_sim = max(
-        0.0,
-        cosine_similarity(
-            paper.get("embedding", []),
-            profile.get("interest_vector", []),
-        ),
-    )
+    interest_sim = interest_similarity(paper, profile)
 
     topic_match = 0.0
     paper_topics = _normalize_topic_values(paper)
@@ -1291,6 +1305,10 @@ def update_profile_with_feedback(
         }
         for paper in selected_papers
     ]
+    # Keep topic evidence after a provider change, never mix model spaces.
+    for paper in combined_selected:
+        if paper.get("embedding_model") != updated.get("interest_vector_model"):
+            paper.pop("embedding", None)
     combined_selected.sort(key=lambda paper: _paper_timestamp(paper, now))
 
     short_window = _window_papers(
@@ -1443,6 +1461,7 @@ def update_profile_with_feedback(
                 "paper_id": paper.get("id"),
                 "selected_at": now_iso,
                 "action": "selected",
+                "topics": _normalize_topic_values(paper),
             }
         )
     updated["reading_history"] = reading_history[-200:]

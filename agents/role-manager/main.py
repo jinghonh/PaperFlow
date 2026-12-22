@@ -48,10 +48,7 @@ send_post = feishu_reporter.send_post
 
 
 # 角色元数据存储（ SQLite 扩展或文件存储）
-ROLE_META_FILE = os.path.join(
-    os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
-    "data", "roles.json"
-)
+ROLE_META_FILE = importlib.import_module("paperflow.roles").roles_path()
 
 
 def load_roles_meta() -> Dict[str, Any]:

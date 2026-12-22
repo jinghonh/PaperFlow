@@ -3,6 +3,7 @@
 Embedding service used by ranking and profile updates.
 
 Supported providers:
+- ollama: local embeddings through the shared provider
 - openai: real API embeddings, optionally down-projected to the configured size
 - dashscope: Alibaba Cloud Bailian (Qwen) embeddings via OpenAI-compatible API
 - nscale_api: call Nscale's native /v1/embeddings endpoint
@@ -14,11 +15,15 @@ import hashlib
 import json
 import os
 import re
+import threading
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 import requests
+
+from paperflow.providers import build_embedding_provider, load_provider_config
 
 try:
     from dotenv import load_dotenv
@@ -255,11 +260,10 @@ class EmbeddingService:
             or _get_first_env_value("PAPERFLOW_EMBED_PROVIDER", "EMBEDDING_PROVIDER")
             or "hash"
         ).strip().lower()
-        self.dimensions = int(
-            dimensions
-            or _get_first_env_value("PAPERFLOW_EMBED_DIMENSIONS", "EMBEDDING_DIMENSIONS")
-            or "768"
-        )
+        self.requested_provider = requested_provider
+        self.request_failed = False
+        config = load_provider_config(embed_provider_override=requested_provider)
+        self.dimensions = dimensions or config.embed_dimensions
         self.cache_dir = Path(cache_dir or DEFAULT_CACHE_DIR)
         self.cache_dir.mkdir(parents=True, exist_ok=True)
 
@@ -267,7 +271,13 @@ class EmbeddingService:
         self.local_model = None
         self.model_source = None
 
-        if requested_provider in {"openai", "dashscope", "aliyun", "bailian"}:
+        if requested_provider == "ollama":
+            self.provider = "ollama"
+            self.model = model or config.embed_model
+            self.client = build_embedding_provider(
+                replace(config, embed_model=self.model, embed_dimensions=self.dimensions)
+            )
+        elif requested_provider in {"openai", "dashscope", "aliyun", "bailian"}:
             self.provider = "openai"
             provider_hint = requested_provider
             self.model = model or _get_openai_embedding_model(provider_hint)
@@ -333,13 +343,13 @@ class EmbeddingService:
             else:
                 self.provider = "hash"
                 self.model = "hash"
-        elif requested_provider in {"local", "sentence-transformers", "sentence_transformers"}:
+        elif config.embed_provider == "sentence_transformers":
             self.provider = "local"
             local_model_path = _resolve_local_model_path()
             default_model = (
                 model
                 or _get_first_env_value("PAPERFLOW_EMBED_MODEL", "LOCAL_EMBEDDING_MODEL", "EMBEDDING_MODEL")
-                or "sentence-transformers/all-mpnet-base-v2"
+                or config.embed_model
             )
             self.model_source = str(local_model_path) if local_model_path and local_model_path.exists() else default_model
             self.model = local_model_path.name if local_model_path and local_model_path.exists() else default_model
@@ -360,6 +370,28 @@ class EmbeddingService:
     @property
     def descriptor(self) -> str:
         return f"{self.provider}:{self.model}:{self.dimensions}"
+
+    def embed_interests(self, directions: Dict[str, float]) -> List[float]:
+        if not directions:
+            return []
+        topics = sorted(directions, key=lambda key: (-float(directions[key]), key))
+        return self.embed_text(", ".join(key.replace("-", " ") for key in topics))
+
+    def refresh_interest_vector(self, profile: Dict[str, Any]) -> None:
+        """Seed the explicit prior and discard only incompatible drift vectors."""
+        directions = profile.get("core_directions") or profile.get("topic_weights") or {}
+        vector = self.embed_interests(directions)
+        if (self.provider == "hash" and self.requested_provider != "hash"
+                and profile.get("interest_vector_model") and not profile["interest_vector_model"].startswith("hash:")):
+            # Temporary provider outages must not erase an existing semantic prior.
+            return
+        if profile.get("interest_vector_model") != self.descriptor:
+            state = profile.get("drift_state") or {}
+            state["short_term_vector"] = []
+            state["long_term_vector"] = []
+        profile["interest_vector"] = vector
+        profile["explicit_interest_vector"] = vector
+        profile["interest_vector_model"] = self.descriptor
 
     def _normalize_text(self, text: str) -> str:
         normalized = re.sub(r"\s+", " ", str(text or "")).strip()
@@ -490,6 +522,8 @@ class EmbeddingService:
         try:
             if self.provider == "openai" and self.client is not None:
                 embedding = self._get_openai_embedding(normalized_text)
+            elif self.provider == "ollama":
+                embedding = self.client.embed(normalized_text)
             elif self.provider == "nscale_api" and self.client is not None:
                 embedding = self._get_nscale_api_embedding(normalized_text)
             elif self.provider == "hf_api" and self.client is not None:
@@ -500,6 +534,7 @@ class EmbeddingService:
                 embedding = self._get_hash_embedding(normalized_text)
         except Exception as exc:
             print(f"Embedding error ({self.provider}:{self.model}): {exc}")
+            self.request_failed = True
             self.provider = "hash"
             self.model = "hash"
             embedding = self._get_hash_embedding(normalized_text)
@@ -526,6 +561,7 @@ class EmbeddingService:
         return max(1, min(configured, batch_count, 8))
 
     def embed_batch(self, texts: List[str], batch_size: int = 32) -> List[List[float]]:
+        initial_descriptor = self.descriptor
         normalized_texts = [self._normalize_text(text) for text in texts]
         results: List[Optional[List[float]]] = [None] * len(normalized_texts)
         missing_indices = []
@@ -580,6 +616,7 @@ class EmbeddingService:
                         "Embedding auth failed. Check OPENAI_API_KEY / DASHSCOPE_API_KEY "
                         "and verify the key is valid for the configured DashScope endpoint."
                     )
+                self.request_failed = True
                 self.provider = "hash"
                 self.model = "hash"
                 for index in missing_indices:
@@ -589,6 +626,10 @@ class EmbeddingService:
             if results[index] is None:
                 results[index] = self.embed_text(normalized_texts[index])
 
+        if self.descriptor != initial_descriptor:
+            # Do not label earlier cache hits or successful requests as hash
+            # vectors when a later request forced this batch to fall back.
+            return [self._get_hash_embedding(text) if text else [0.0] * self.dimensions for text in normalized_texts]
         return [embedding if embedding is not None else [0.0] * self.dimensions for embedding in results]
 
     def cosine_similarity(self, vector1: List[float], vector2: List[float]) -> float:
@@ -603,13 +644,27 @@ class EmbeddingService:
 
 
 _default_service: Optional[EmbeddingService] = None
+_service_settings = None
+_service_lock = threading.Lock()
 
 
 def get_embedding_service() -> EmbeddingService:
-    global _default_service
-    if _default_service is None:
-        _default_service = EmbeddingService()
-    return _default_service
+    """Rebuild the cached client when live settings change, including credentials."""
+    global _default_service, _service_settings
+    keys = (
+        "PAPERFLOW_EMBED_PROVIDER", "EMBEDDING_PROVIDER", "LOCAL_EMBEDDING_MODEL_PATH",
+        "LOCAL_EMBEDDING_MODEL", "OPENAI_API_KEY", "OPENAI_BASE_URL", "OPENAI_API_TIMEOUT",
+        "OLLAMA_BASE_URL", "OLLAMA_API_TIMEOUT", "DASHSCOPE_API_KEY", "DASHSCOPE_BASE_URL",
+        "DASHSCOPE_EMBEDDING_MODEL", "HF_TOKEN", "HF_API_KEY", "NSCALE_API_KEY",
+    )
+    cfg = load_provider_config()
+    settings = (cfg.embed_provider, cfg.embed_model, cfg.embed_dimensions, DEFAULT_CACHE_DIR,
+                tuple(os.environ.get(key) for key in keys))
+    with _service_lock:
+        if _default_service is None or _service_settings != settings or _default_service.request_failed:
+            _default_service = EmbeddingService()
+            _service_settings = settings
+        return _default_service
 
 
 def embed_text(text: str) -> List[float]:

@@ -180,6 +180,8 @@ def add_must_read(profile, entity_type, entities):
     must_read[entity_type] = current_list
     updated = profile.copy()
     updated['must_read'] = must_read
+    if entity_type == "keywords":
+        updated["manual_must_read_keywords"] = list(profile.get("manual_must_read_keywords", [])) + added
     updated['version'] = f"0.{int(profile.get('version', '0.1').split('.')[1]) + 1}"
     updated['updated_at'] = datetime.now().isoformat()
 
@@ -217,6 +219,10 @@ def remove_must_read(profile, entity_type, entities):
 
     updated = profile.copy()
     updated['must_read'] = must_read
+    if entity_type == "keywords":
+        updated["manual_must_read_keywords"] = [
+            word for word in profile.get("manual_must_read_keywords", []) if word not in removed
+        ]
     updated['version'] = f"0.{int(profile.get('version', '0.1').split('.')[1]) + 1}"
     updated['updated_at'] = datetime.now().isoformat()
 

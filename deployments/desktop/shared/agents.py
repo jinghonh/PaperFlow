@@ -13,6 +13,7 @@ import json
 import os
 import re
 import subprocess
+import tempfile
 import threading
 import time
 import zipfile
@@ -28,6 +29,7 @@ import yaml
 from paperflow.providers import build_llm_provider
 from paperflow import env as shared_env
 from paperflow import roles as role_utils
+from paperflow import runtime
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
@@ -51,7 +53,7 @@ _DAILY_TASK_BY_USER: Dict[str, str] = {}
 _READING_TASK_LOCK = threading.Lock()
 _READING_TASKS: Dict[str, Dict[str, Any]] = {}
 
-ENV_PATH = PROJECT_ROOT / ".env"
+ENV_PATH = runtime.paperflow_home() / ".env"
 
 
 def _normalize_response_language(value: Any = None) -> str:
@@ -107,6 +109,9 @@ EDITABLE_ENV_KEYS = [
     "OPENREVIEW_COOKIE_FILE",
     "PAPERFLOW_REPORT_STYLE",
     "PAPERFLOW_DAILY_LIMIT",
+    "PAPERFLOW_CANDIDATE_LIMIT",
+    "PAPERFLOW_EXPAND_TOPICS",
+    "PAPERFLOW_ENABLE_OPENALEX",
     "PAPERFLOW_RELEVANCE_THRESHOLD",
     "PAPERFLOW_MAX_CONCURRENCY",
     "HTTP_PROXY",
@@ -389,7 +394,7 @@ def _configured_path(env_name: str, default_relative: str) -> str:
         if not path.is_absolute():
             path = PROJECT_ROOT / path
         return str(path)
-    return str(PROJECT_ROOT / default_relative)
+    return str(runtime.data_dir() / Path(default_relative).relative_to("data"))
 
 
 def _configured_notes_root_dir() -> Optional[Path]:
@@ -805,7 +810,7 @@ def invalidate_report_cache(path: Optional[Path] = None) -> None:
 
 
 def _all_report_records() -> List[Dict[str, Any]]:
-    reports_by_key: Dict[str, Dict[str, Any]] = {}
+    reports_by_key: Dict[Tuple[str, str], Dict[str, Any]] = {}
     seen: Set[str] = set()
     for root in _reading_report_dirs():
         for path in root.rglob("*.md"):
@@ -821,7 +826,7 @@ def _all_report_records() -> List[Dict[str, Any]]:
             if not _is_reading_report_record(report):
                 continue
             report["_source_priority"] = _report_source_priority(path)
-            dedupe_key = _normalized_report_dedupe_key(report)
+            dedupe_key = (report["user_id"], _normalized_report_dedupe_key(report))
             existing = reports_by_key.get(dedupe_key)
             if existing is None or (
                 int(report.get("_source_priority") or 0),
@@ -1018,7 +1023,12 @@ def _merge_env_file(updates: Dict[str, str]) -> None:
     for key in missing:
         next_lines.append(f"{key}={_serialize_env_value(updates[key])}")
 
+    ENV_PATH.parent.mkdir(parents=True, exist_ok=True)
     ENV_PATH.write_text("\n".join(next_lines).rstrip() + "\n", encoding="utf-8")
+    # Some filesystems round timestamps, so same-size saves can share an mtime.
+    global _ENV_FILE_CACHE
+    with _ENV_FILE_CACHE_LOCK:
+        _ENV_FILE_CACHE = None
 
 
 def save_settings(values: Dict[str, Any]) -> Dict[str, Any]:
@@ -1248,6 +1258,12 @@ def _daily_cache_matches_settings(
     sources: Dict[str, Any],
 ) -> bool:
     metadata = dict(cached_push.get("metadata") or {})
+    if metadata.get("new_only") or metadata.get("embedding_fallback"):
+        return False
+    if _cache_bool(metadata.get("enable_openalex")) != _env_bool("PAPERFLOW_ENABLE_OPENALEX"):
+        return False
+    if _cache_bool(metadata.get("expand_topics")) != _env_bool("PAPERFLOW_EXPAND_TOPICS"):
+        return False
     try:
         cached_daily_limit = int(_to_float(metadata.get("daily_limit"), -1))
     except (TypeError, ValueError):
@@ -1369,7 +1385,7 @@ def test_provider(kind: str) -> Dict[str, Any]:
 
 
 def _export_root() -> Path:
-    root = PROJECT_ROOT / "data" / "desktop_exports"
+    root = runtime.data_dir() / "desktop_exports"
     root.mkdir(parents=True, exist_ok=True)
     return root
 
@@ -2024,10 +2040,14 @@ def _apply_manual_profile_updates(user_id: str, updates: Dict[str, Any]) -> None
         profile["core_directions"] = updates["core_directions"]
     if "topic_weights" in updates:
         profile["topic_weights"] = updates["topic_weights"]
+    if "core_directions" in updates or "topic_weights" in updates:
+        coldstart_agent.refresh_interest_vector(profile)
     if "must_read" in updates:
         must_read = dict(profile.get("must_read") or {})
         for key, values in updates["must_read"].items():
             must_read[key] = values
+            if key == "keywords":
+                profile["manual_must_read_keywords"] = list(values)
         for key in ("authors", "institutions", "keywords"):
             must_read.setdefault(key, [])
         profile["must_read"] = must_read
@@ -2111,8 +2131,8 @@ def run_daily_push(
     )
     push = None
     if isinstance(result, dict) and result.get("push_id"):
-        push = db_ops.get_push_papers(result["push_id"])
-    if push is None:
+        push = db_ops.get_push_papers(result["push_id"], user_id=user_id)
+    if result is None:
         push = db_ops.get_latest_push(user_id)
     push_payload = _push_payload(push)
     if push_payload is not None and isinstance(result, dict):
@@ -2295,6 +2315,9 @@ def _finish_daily_task(task_id: str) -> None:
             target_date=target_date,
             progress_callback=_make_daily_progress_callback(task_id),
         )
+        outcome = result.get("result") or {}
+        if outcome.get("success") is False:
+            raise RuntimeError(outcome.get("message") or "Daily push failed")
     except Exception as exc:  # pragma: no cover - exercised through GUI/server boundary
         with _DAILY_TASK_LOCK:
             task = _DAILY_TASKS.get(task_id)
@@ -2339,6 +2362,12 @@ def start_daily_push_task(
 
     if not force_refresh:
         cached_push = _push_payload(db_ops.get_push_for_date(cleaned_user_id, normalized_target_date))
+        if cached_push is not None:
+            signature = cached_push["metadata"].get("settings_signature")
+            if signature and signature != daily_agent.daily_settings_signature(
+                db_ops.get_profile(cleaned_user_id) or {}, daily_agent.load_scoring_weights()
+            ):
+                cached_push = None
         if cached_push is not None and _daily_cache_matches_settings(
             cached_push,
             days=requested_days,
@@ -2442,44 +2471,6 @@ def load_latest_push(user_id: str) -> Dict[str, Any]:
     return {"push": _push_payload(db_ops.get_latest_push(user_id))}
 
 
-def _log_feedback_event(
-    *,
-    user_id: str,
-    push_id: str,
-    paper_number: int,
-    paper: Dict[str, Any],
-    action: str,
-    action_type: str,
-    category: str,
-) -> int:
-    metadata = {
-        "paper_number": paper_number,
-        "arxiv_id": paper.get("arxiv_id"),
-        "push_context": "desktop_gui",
-        "selection_state": action_type,
-    }
-    behavior_log_id = db_ops.log_behavior(
-        user_id=user_id,
-        push_id=push_id,
-        paper_id=paper.get("id"),
-        action=action,
-        action_type=action,
-        category=category,
-        metadata=metadata,
-    )
-    feedback_agent.ingest_feedback_to_wiki(
-        user_id=user_id,
-        push_id=push_id,
-        paper=paper,
-        action=action,
-        action_type=action,
-        category=category,
-        metadata=metadata,
-        behavior_log_id=behavior_log_id,
-    )
-    return behavior_log_id
-
-
 def submit_gui_feedback(
     *,
     user_id: str,
@@ -2488,7 +2479,7 @@ def submit_gui_feedback(
     skipped_numbers: Iterable[Any],
     later_numbers: Iterable[Any] = (),
 ) -> Dict[str, Any]:
-    push = db_ops.get_push_papers(push_id)
+    push = db_ops.get_push_papers(push_id, user_id=user_id)
     if not push or not push.get("papers"):
         raise ValueError(f"Push not found: {push_id}")
 
@@ -2497,72 +2488,56 @@ def submit_gui_feedback(
     skipped = set(_unique_ints(skipped_numbers, maximum=len(papers))) - selected
     later = (set(_unique_ints(later_numbers, maximum=len(papers))) - selected) - skipped
 
-    current_timestamp = datetime.now()
-    previously_selected = feedback_agent.get_existing_selected_numbers(user_id, push_id, papers)
-    new_selected = selected - previously_selected
+    # Serialize the read/compare/write step, even for simultaneous retries.
+    # No Wiki or external work happens while the SQLite write lock is held.
+    events = []
+    with db_ops.transaction() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        previous = feedback_agent.get_push_feedback(user_id, push_id, papers)
+        changes = {
+            number: action
+            for action, numbers in (("selected", selected), ("skipped", skipped), ("later", later))
+            for number in sorted(numbers) if previous.get(number) != action
+        }
+        new_selected = sorted(selected.intersection(changes))
+        new_skipped = sorted(skipped.intersection(changes))
+        profile_before = db_ops.get_profile(user_id) or {}
+        updated_profile = profile_before
+        if new_selected or new_skipped:
+            now = datetime.now()
+            history = db_ops.get_recent_selected_papers(user_id, limit=60, days=60)
+            strength, _ = feedback_agent.estimate_feedback_strength_multiplier(push_id, now, user_id=user_id)
+            updated_profile = feedback_agent.update_profile_based_on_selection(
+                user_id=user_id,
+                selected_paper_ids=new_selected,
+                skipped_paper_ids=new_skipped,
+                papers=papers,
+                historical_selected_papers=history,
+                current_timestamp=now,
+                feedback_strength_multiplier=strength,
+                conn=conn,
+            )
+        for number, action in changes.items():
+            paper = papers[number - 1]
+            event = {
+                "user_id": user_id, "push_id": push_id, "action": action, "action_type": action,
+                "category": paper.get("category", "unknown"),
+                "metadata": {
+                    "paper_number": number, "arxiv_id": paper.get("arxiv_id"),
+                    "push_context": "desktop_gui", "selection_state": f"gui_{action}",
+                },
+            }
+            log_id = db_ops.log_behavior(**event, paper_id=paper.get("id"), conn=conn)
+            events.append(dict(event, paper=paper, behavior_log_id=log_id))
 
-    for paper_number in sorted(new_selected):
-        paper = papers[paper_number - 1]
-        _log_feedback_event(
-            user_id=user_id,
-            push_id=push_id,
-            paper_number=paper_number,
-            paper=paper,
-            action="selected",
-            action_type="gui_selected",
-            category=paper.get("category", "unknown"),
-        )
-
-    for paper_number in sorted(skipped):
-        paper = papers[paper_number - 1]
-        _log_feedback_event(
-            user_id=user_id,
-            push_id=push_id,
-            paper_number=paper_number,
-            paper=paper,
-            action="skipped",
-            action_type="gui_skipped",
-            category=paper.get("category", "unknown"),
-        )
-
-    for paper_number in sorted(later):
-        paper = papers[paper_number - 1]
-        _log_feedback_event(
-            user_id=user_id,
-            push_id=push_id,
-            paper_number=paper_number,
-            paper=paper,
-            action="later",
-            action_type="gui_later",
-            category=paper.get("category", "unknown"),
-        )
-
-    profile_before = db_ops.get_profile(user_id) or {}
-    updated_profile: Dict[str, Any] = profile_before
-    if selected or skipped or later:
-        history_before_update = db_ops.get_recent_selected_papers(
-            user_id,
-            limit=60,
-            days=60,
-            before_timestamp=current_timestamp.isoformat(sep=" "),
-        )
-        strength, _latency = feedback_agent.estimate_feedback_strength_multiplier(push_id, current_timestamp)
-        updated_profile = feedback_agent.update_profile_based_on_selection(
-            user_id=user_id,
-            selected_paper_ids=sorted(selected),
-            skipped_paper_ids=sorted(skipped),
-            papers=papers,
-            historical_selected_papers=history_before_update,
-            current_timestamp=current_timestamp,
-            feedback_strength_multiplier=strength,
-        )
-        evidence_numbers = sorted(selected | skipped | later)
-        evidence_papers = [papers[number - 1] for number in evidence_numbers if 1 <= number <= len(papers)]
+    for event in events:
+        feedback_agent.ingest_feedback_to_wiki(**event)
+    if new_selected or new_skipped:
         feedback_agent.ingest_profile_drift_to_wiki(
             user_id=user_id,
             before=profile_before,
-            after=updated_profile or {},
-            evidence_papers=evidence_papers,
+            after=updated_profile,
+            evidence_papers=[papers[n - 1] for n in sorted(new_selected + new_skipped)],
             source_ref=push_id,
         )
 
@@ -2570,7 +2545,7 @@ def submit_gui_feedback(
         "status": "success",
         "push_id": push_id,
         "selected_numbers": sorted(selected),
-        "newly_selected_numbers": sorted(new_selected),
+        "newly_selected_numbers": new_selected,
         "skipped_numbers": sorted(skipped),
         "later_numbers": sorted(later),
         "profile": _profile_summary(updated_profile),
@@ -2633,7 +2608,7 @@ def create_reading_reports(
     write_feishu: Optional[bool] = None,
     response_language: str = "zh",
 ) -> Dict[str, Any]:
-    push = db_ops.get_push_papers(push_id)
+    push = db_ops.get_push_papers(push_id, user_id=user_id)
     if not push or not push.get("papers"):
         raise ValueError(f"Push not found: {push_id}")
     papers = list(push["papers"])
@@ -2762,25 +2737,6 @@ def read_local_pdf(
     return payload
 
 
-def _reading_placeholder_path(user_id: str, paper: Dict[str, Any]) -> Path:
-    with _reading_agent_output_env_patch():
-        target_dir = reading_agent._resolve_configured_dir(  # noqa: SLF001 - shared storage contract
-            "PAPERFLOW_READING_REPORTS_DIR",
-            "data/exports",
-            paper,
-            user_id=user_id,
-            category="reading_reports",
-        )
-    target_dir.mkdir(parents=True, exist_ok=True)
-    obsidian_report = target_dir.name.startswith("Deep Reading - ")
-    stem = (
-        reading_agent._paper_title_file_stem(paper)  # noqa: SLF001
-        if obsidian_report
-        else f"{reading_agent._paper_file_stem(paper)} - reading-report"  # noqa: SLF001
-    )
-    return target_dir / f"{stem}.md"
-
-
 def _write_reading_placeholder(
     *,
     user_id: str,
@@ -2838,7 +2794,7 @@ def _reading_language_notice(response_language: str) -> str:
 def _reading_task_payload(task: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     if not task:
         return None
-    return {key: value for key, value in task.items() if key not in {"thread", "internal_docs"}}
+    return {key: value for key, value in task.items() if key not in {"thread", "internal_docs", "progress_dir"}}
 
 
 def _finish_reading_task(task_id: str) -> None:
@@ -2855,7 +2811,6 @@ def _finish_reading_task(task_id: str) -> None:
     write_feishu = task.get("write_feishu")
     selected_numbers = list(task.get("selected_numbers") or [])
     docs = list(task.get("internal_docs") or [])
-    created_docs_snapshot = list(task.get("created_docs") or [])
     completed_docs: List[Dict[str, Any]] = []
     errors: List[str] = []
 
@@ -2919,30 +2874,13 @@ def _finish_reading_task(task_id: str) -> None:
     except Exception as exc:
         batch_error = str(exc)
 
-    # 3) 把批量结果回填到每篇论文对应的占位槽（优先按 report_id 匹配，其余按顺序兜底）。
-    results_by_report_id: Dict[str, Dict[str, Any]] = {}
-    leftover_results: List[Dict[str, Any]] = []
-    for result_doc in result_docs:
-        report_id = str(result_doc.get("report_id") or "").strip()
-        if report_id and report_id not in results_by_report_id:
-            results_by_report_id[report_id] = result_doc
-        else:
-            leftover_results.append(result_doc)
-
-    for index, number in enumerate(selected_numbers):
-        doc = docs[index] if index < len(docs) else {}
-        paper = doc.get("paper_raw") or doc.get("paper") or {}
-        report_path = Path(str(doc.get("report_path") or ""))
-        expected_report_id = ""
-        if index < len(created_docs_snapshot):
-            expected_report_id = str((created_docs_snapshot[index] or {}).get("report_id") or "").strip()
-
-        matched: Optional[Dict[str, Any]] = None
-        if expected_report_id and expected_report_id in results_by_report_id:
-            matched = results_by_report_id.pop(expected_report_id)
-        elif leftover_results:
-            matched = leftover_results.pop(0)
-
+    # A completed report can have a different filename after metadata enrichment.
+    # Match by database ID, never by the position of a partial result.
+    by_paper = {item["paper"]["id"]: item for item in result_docs if (item.get("paper") or {}).get("id") is not None}
+    for index, doc in enumerate(docs):
+        paper = doc["paper_raw"]
+        report_path = Path(doc["report_path"])
+        matched = by_paper.get(paper.get("id"))
         if matched:
             completed_docs.append(matched)
             with _READING_TASK_LOCK:
@@ -2954,7 +2892,7 @@ def _finish_reading_task(task_id: str) -> None:
                     task["updated_at"] = _task_timestamp()
         else:
             error = batch_error or "reading report generation failed"
-            errors.append(f"{paper.get('title') or number}: {error}")
+            errors.append(f"{paper.get('title') or selected_numbers[index]}: {error}")
             if str(report_path):
                 _write_reading_placeholder(
                     user_id=user_id,
@@ -2990,17 +2928,22 @@ def start_reading_reports_task(
     write_feishu: Optional[bool] = None,
     response_language: str = "zh",
 ) -> Dict[str, Any]:
-    push = db_ops.get_push_papers(push_id)
+    push = db_ops.get_push_papers(push_id, user_id=user_id)
     if not push or not push.get("papers"):
         raise ValueError(f"Push not found: {push_id}")
     papers = list(push["papers"])
     selected = _unique_ints(paper_numbers, maximum=len(papers))
+    if not selected:
+        raise ValueError("No valid papers selected")
     selected_papers = reading_agent.resolve_selected_papers(selected, papers)
+    # Progress must never overwrite a user's last successful report. Keep its
+    # files alive only as long as the corresponding task remains in the registry.
+    progress_dir = tempfile.TemporaryDirectory(prefix="paperflow-reading-")
     docs: List[Dict[str, Any]] = []
     language = _normalize_response_language(response_language)
     for paper in selected_papers:
         normalized_paper = reading_agent._normalize_paper(paper)  # noqa: SLF001
-        report_path = _reading_placeholder_path(user_id, normalized_paper)
+        report_path = Path(progress_dir.name) / f"{len(docs)}.md"
         _write_reading_placeholder(
             user_id=user_id,
             paper=normalized_paper,
@@ -3037,6 +2980,8 @@ def start_reading_reports_task(
         "failed_count": 0,
         "created_docs": _doc_payloads(docs),
         "internal_docs": docs,
+        "progress_dir": progress_dir,
+        "progress_ids": [_report_id(Path(doc["report_path"])) for doc in docs],
         "response_language": language,
         "write_feishu": write_feishu,
         "created_at": now,
@@ -3180,6 +3125,20 @@ def get_report_content(report_id: str) -> Dict[str, Any]:
     normalized_id = str(report_id or "").strip()
     if not normalized_id:
         raise ValueError("report_id is required")
+    # The UI may still be polling with the initial progress ID after completion.
+    with _READING_TASK_LOCK:
+        for task in _READING_TASKS.values():
+            ids = task.get("progress_ids", [])
+            if normalized_id not in ids:
+                continue
+            index = ids.index(normalized_id)
+            resolved = task["created_docs"][index].get("report_id")
+            if resolved and resolved != normalized_id:
+                normalized_id = resolved
+                break
+            progress = _report_record(Path(task["internal_docs"][index]["report_path"]))
+            return {"report": {**_report_summary_payload(progress), "metadata": progress["metadata"],
+                               "markdown": progress["markdown"]}}
     for report in _all_report_records():
         if report["report_id"] != normalized_id:
             continue

@@ -144,6 +144,14 @@ Used when `PAPERFLOW_LLM_PROVIDER=ollama` or `PAPERFLOW_EMBED_PROVIDER=ollama`.
 | `PAPERFLOW_MONTHLY_REPORT_DIR`             | `./data/exports`         | Upper-level export directory for monthly reports |
 | `PAPERFLOW_TOPIC_INDEX_DIR`                | `./data/exports`         | Upper-level export directory for Topic Index files |
 
+### Reading report versions
+
+A short identifier derived from the user and paper is appended to new report
+filenames. Existing files keep their original names. Background reading tasks
+store progress separately. When a new version replaces an existing report,
+the previous Markdown is saved under `.paperflow-backups/` in the report
+directory with a `.bak` extension. These backups are retained until removed.
+
 ## Obsidian-style local storage
 
 Set the four local export directories to the same upper-level folder when you

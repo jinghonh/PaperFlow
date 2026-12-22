@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import threading
 import time
 import importlib
@@ -1569,7 +1570,7 @@ def test_desktop_daily_push_uses_saved_settings_when_gui_omits_filters(
         return {"push_id": "push_settings_effect"}
 
     monkeypatch.setattr(agents.daily_agent, "daily_push", fake_daily_push)
-    monkeypatch.setattr(agents.db_ops, "get_push_papers", lambda push_id: None)
+    monkeypatch.setattr(agents.db_ops, "get_push_papers", lambda push_id, user_id: None)
     monkeypatch.setattr(agents.db_ops, "get_latest_push", lambda user_id: None)
 
     agents.run_daily_push("user_settings", days=2)
@@ -2302,7 +2303,7 @@ def test_desktop_reading_reports_forward_saved_report_style(tmp_path, monkeypatc
     monkeypatch.setattr(
         agents.db_ops,
         "get_push_papers",
-        lambda push_id: {"papers": [{"id": 1, "title": "Styled Paper"}]},
+        lambda push_id, user_id: {"papers": [{"id": 1, "title": "Styled Paper"}]},
     )
     captured: dict[str, object] = {}
 
@@ -2724,32 +2725,13 @@ def test_desktop_paper_card_actions_are_mutually_exclusive_before_submit() -> No
     assert '.paper-actions button[data-action="later"].active' in css
 
 
-def test_desktop_skip_and_later_feedback_submit_to_backend(monkeypatch: pytest.MonkeyPatch) -> None:
-    captured_events: list[tuple[int, str, str]] = []
-
-    monkeypatch.setattr(
-        agents.db_ops,
-        "get_push_papers",
-        lambda push_id: {
-            "papers": [
-                {"id": "p1", "title": "Read Paper", "category": "agent"},
-                {"id": "p2", "title": "Skip Paper", "category": "agent"},
-                {"id": "p3", "title": "Later Paper", "category": "memory"},
-            ]
-        },
-    )
-    monkeypatch.setattr(agents.feedback_agent, "get_existing_selected_numbers", lambda user_id, push_id, papers: set())
-    monkeypatch.setattr(agents.db_ops, "get_profile", lambda user_id: {"core_directions": {}})
-    monkeypatch.setattr(agents.db_ops, "get_recent_selected_papers", lambda *args, **kwargs: [])
-    monkeypatch.setattr(agents.feedback_agent, "estimate_feedback_strength_multiplier", lambda push_id, current_timestamp: (1.0, 0.0))
-    monkeypatch.setattr(agents.feedback_agent, "update_profile_based_on_selection", lambda **kwargs: {"core_directions": {"agent": 1}})
-    monkeypatch.setattr(agents.feedback_agent, "ingest_profile_drift_to_wiki", lambda **kwargs: None)
-
-    def fake_log_feedback_event(**kwargs):
-        captured_events.append((kwargs["paper_number"], kwargs["action"], kwargs["action_type"]))
-        return len(captured_events)
-
-    monkeypatch.setattr(agents, "_log_feedback_event", fake_log_feedback_event)
+def test_desktop_skip_and_later_feedback_submit_to_backend(test_db_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(agents.db_ops, "DB_PATH", test_db_path)
+    monkeypatch.setenv("PAPERFLOW_WIKI_INGEST", "false")
+    agents.db_ops.create_profile("user_test", {"core_directions": {"agent": 0.5}})
+    for title in ("Read Paper", "Skip Paper", "Later Paper"):
+        paper_id = agents.db_ops.add_paper({"title": title})
+        agents.db_ops.log_behavior("user_test", "push_test", paper_id, "pushed", "push")
 
     result = agents.submit_gui_feedback(
         user_id="user_test",
@@ -2762,6 +2744,12 @@ def test_desktop_skip_and_later_feedback_submit_to_backend(monkeypatch: pytest.M
     assert result["selected_numbers"] == [1]
     assert result["skipped_numbers"] == [2]
     assert result["later_numbers"] == [3]
+    events = agents.db_ops.get_behavior_logs("user_test", "2000-01-01", "2100-01-01")
+    captured_events = []
+    for event in events:
+        if event["action"] != "pushed":
+            metadata = json.loads(event["metadata"])
+            captured_events.append((metadata["paper_number"], event["action"], metadata["selection_state"]))
     assert (1, "selected", "gui_selected") in captured_events
     assert (2, "skipped", "gui_skipped") in captured_events
     assert (3, "later", "gui_later") in captured_events
@@ -3057,7 +3045,7 @@ def test_desktop_daily_push_preserves_empty_push_metadata(monkeypatch: pytest.Mo
     monkeypatch.setattr(
         agents.db_ops,
         "get_push_papers",
-        lambda push_id: {
+        lambda push_id, user_id: {
             "push_id": push_id,
             "push_time": "2026-06-01 12:27:12",
             "papers": [],
@@ -3105,7 +3093,7 @@ def test_desktop_daily_push_preserves_fallback_metadata(monkeypatch: pytest.Monk
     monkeypatch.setattr(
         agents.db_ops,
         "get_push_papers",
-        lambda push_id: {
+        lambda push_id, user_id: {
             "push_id": push_id,
             "push_time": "2026-06-02 12:00:00",
             "papers": [{"title": "Fallback Paper"}],
@@ -3120,7 +3108,8 @@ def test_desktop_daily_push_preserves_fallback_metadata(monkeypatch: pytest.Monk
     assert payload["push"]["metadata"]["fallback_relaxed"] is True
 
 
-def test_desktop_daily_push_task_completes(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_desktop_daily_push_task_completes(monkeypatch: pytest.MonkeyPatch, test_db_path) -> None:
+    monkeypatch.setattr(agents.db_ops, "DB_PATH", test_db_path)
     monkeypatch.setattr(
         agents,
         "run_daily_push",
@@ -3348,7 +3337,8 @@ def test_desktop_daily_push_task_ignores_cached_target_date_when_settings_change
         release_event.set()
 
 
-def test_desktop_daily_push_task_reuses_running_user_task(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_desktop_daily_push_task_reuses_running_user_task(monkeypatch: pytest.MonkeyPatch, test_db_path) -> None:
+    monkeypatch.setattr(agents.db_ops, "DB_PATH", test_db_path)
     started_event = threading.Event()
     release_event = threading.Event()
 
@@ -3371,7 +3361,8 @@ def test_desktop_daily_push_task_reuses_running_user_task(monkeypatch: pytest.Mo
     assert second["task"]["task_id"] == first["task"]["task_id"]
 
 
-def test_desktop_daily_push_task_forwards_gui_filters_and_recovers_by_user(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_desktop_daily_push_task_forwards_gui_filters_and_recovers_by_user(monkeypatch: pytest.MonkeyPatch, test_db_path) -> None:
+    monkeypatch.setattr(agents.db_ops, "DB_PATH", test_db_path)
     captured: dict[str, object] = {}
     started_event = threading.Event()
     release_event = threading.Event()
@@ -3453,7 +3444,7 @@ def test_desktop_reading_task_creates_placeholder_without_blocking(tmp_path, mon
     monkeypatch.setattr(
         agents.db_ops,
         "get_push_papers",
-        lambda push_id: {
+        lambda push_id, user_id: {
             "push_id": push_id,
             "papers": [
                 {
@@ -3508,7 +3499,7 @@ def test_desktop_reading_task_writes_error_to_placeholder(tmp_path, monkeypatch:
     monkeypatch.setattr(
         agents.db_ops,
         "get_push_papers",
-        lambda push_id: {
+        lambda push_id, user_id: {
             "push_id": push_id,
             "papers": [
                 {
@@ -3553,7 +3544,7 @@ def test_desktop_reading_placeholder_mentions_english_gui_language(tmp_path, mon
     monkeypatch.setattr(
         agents.db_ops,
         "get_push_papers",
-        lambda push_id: {
+        lambda push_id, user_id: {
             "push_id": push_id,
             "papers": [
                 {
@@ -3834,7 +3825,10 @@ def test_env_file_reads_are_cached_and_invalidated_on_change(
     assert reads["count"] == 1, "repeat reads should be served from cache"
 
     # An edit must still be picked up, including one that keeps the same size.
+    # Give the external edit a distinct mtime even on coarse filesystems.
+    next_time = env_path.stat().st_mtime + 1
     env_path.write_text("PAPERFLOW_LLM_MODEL=secnd\n", encoding="utf-8")
+    os.utime(env_path, (next_time, next_time))
     assert agents._read_env_file()["PAPERFLOW_LLM_MODEL"] == "secnd"
     assert reads["count"] == 2
 

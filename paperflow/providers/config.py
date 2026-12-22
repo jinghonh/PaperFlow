@@ -13,10 +13,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
+from paperflow.runtime import paperflow_home
+
 try:
     from dotenv import load_dotenv
 
-    load_dotenv()
+    load_dotenv(paperflow_home() / ".env")
 except ImportError:  # pragma: no cover - optional dependency
     pass
 
@@ -96,7 +98,7 @@ def _first_env(*names: str) -> str:
     return ""
 
 
-def load_provider_config() -> ProviderConfig:
+def load_provider_config(*, embed_provider_override: Optional[str] = None) -> ProviderConfig:
     """Read provider settings from the environment.
 
     The function is pure with respect to the current environment — it is
@@ -117,20 +119,19 @@ def load_provider_config() -> ProviderConfig:
     )
 
     embed_provider = _normalize_embed_provider(
-        _first_env("PAPERFLOW_EMBED_PROVIDER", "EMBEDDING_PROVIDER")
+        embed_provider_override or _first_env("PAPERFLOW_EMBED_PROVIDER", "EMBEDDING_PROVIDER")
     )
     embed_model = (
         _first_env("PAPERFLOW_EMBED_MODEL", "EMBEDDING_MODEL")
         or _DEFAULT_EMBED_MODEL[embed_provider]
     )
 
-    raw_dim = os.environ.get("PAPERFLOW_EMBED_DIMENSIONS", "").strip()
-    if raw_dim:
-        try:
-            embed_dimensions = int(raw_dim)
-        except ValueError:
-            embed_dimensions = _DEFAULT_EMBED_DIM[embed_provider]
-    else:
+    raw_dim = _first_env("PAPERFLOW_EMBED_DIMENSIONS", "EMBEDDING_DIMENSIONS")
+    try:
+        embed_dimensions = int(raw_dim)
+    except ValueError:
+        embed_dimensions = 0
+    if embed_dimensions <= 0:
         embed_dimensions = _DEFAULT_EMBED_DIM[embed_provider]
 
     return ProviderConfig(

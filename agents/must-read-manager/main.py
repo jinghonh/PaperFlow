@@ -309,6 +309,8 @@ def add_must_read(profile: Dict, item_type: str, value: str) -> Dict[str, Any]:
         return {"success": False, "message": f"{existing_value} 已在必读清单中"}
 
     current_list.append(cleaned_value)
+    if item_type == "keyword":
+        profile.setdefault("manual_must_read_keywords", []).append(cleaned_value)
     must_read[key] = current_list
     profile["must_read"] = must_read
     profile["updated_at"] = datetime.now().isoformat()
@@ -344,6 +346,10 @@ def remove_must_read(profile: Dict, item_type: str, value: str) -> Dict[str, Any
         return {"success": False, "message": f"{cleaned_value} 不在必读清单中"}
 
     current_list.remove(matched_value)
+    if item_type == "keyword":
+        profile["manual_must_read_keywords"] = [
+            keyword for keyword in profile.get("manual_must_read_keywords", []) if keyword != matched_value
+        ]
     must_read[key] = current_list
     profile["must_read"] = must_read
     profile["updated_at"] = datetime.now().isoformat()

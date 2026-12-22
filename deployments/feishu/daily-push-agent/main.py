@@ -8,7 +8,9 @@ Daily Push Agent - 每日推送代理
 import sys
 import os
 import math
+import hashlib
 import time
+from uuid import uuid4
 import re
 import json
 import urllib.parse
@@ -30,12 +32,13 @@ except ImportError:
     pass  # python-dotenv 未安装，使用环境变量
 
 # 添加项目根目录到路径
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 # 使用 importlib 导入带连字符的模块
 import importlib
 
-from paperflow import env as shared_env
+from paperflow import env as shared_env, roles, runtime
+from paperflow.providers import load_provider_config
 
 # 导入多个数据源
 arxiv_fetcher = importlib.import_module("skills.arxiv-fetcher.scripts.fetch_arxiv")
@@ -67,7 +70,6 @@ drift_engine = importlib.import_module("scripts.drift_engine")
 
 embedding_service_module = importlib.import_module("skills.embedding.scripts.embed")
 get_embedding_service = embedding_service_module.get_embedding_service
-embed_batch = embedding_service_module.embed_batch
 build_paper_text = embedding_service_module.build_paper_text
 direction_lexicon = __import__("config.direction_lexicon", fromlist=["dummy"])
 canonicalize_direction_terms = direction_lexicon.canonicalize_direction_terms
@@ -86,9 +88,8 @@ except ImportError:
     send_text_to_chat = None
 
 # 配置文件路径
-CONFIG_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__file__))), "config")
-ROLE_META_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__file__))), "data", "roles.json")
-PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+CONFIG_PATH = runtime.package_root() / "config"
+
 
 EMPTY_PUSH_FALLBACK_DAYS = 7
 EMPTY_PUSH_FALLBACK_TOP_K = 7
@@ -412,31 +413,32 @@ def load_default_journals() -> List[str]:
 
 
 def load_scoring_weights() -> Dict:
-    """加载排序权重配置"""
-    import yaml
-    config_file = os.path.join(CONFIG_PATH, "scoring_weights.yaml")
-    if os.path.exists(config_file):
-        with open(config_file, 'r', encoding='utf-8') as f:
-            return apply_relevance_threshold_override(yaml.safe_load(f) or {})
-    # 默认配置
-    return apply_relevance_threshold_override({
-        "w1_interest_vector": 0.35,
-        "w2_topic_weight": 0.25,
-        "w3_author_institution": 0.20,
-        "w4_quality_signal": 0.20,
-        "bonus_must_read": 0.15,
-        "threshold_high_relevant": 0.75,
-        "threshold_maybe_interested": 0.50,
-        "drift_bonus_shifting": 0.08,
-        "drift_bonus_recovered": 0.04,
-        "drift_short_topic_bonus": 0.03,
-        "reading_signal_short_term_bonus": 0.05,
-    })
+    """Load the shipped scoring policy; missing assets are a packaging error."""
+    weights = load_yaml_config("scoring_weights.yaml")
+    if not weights:
+        raise ValueError(f"Missing or empty scoring configuration in {CONFIG_PATH}/scoring_weights.yaml")
+    return apply_relevance_threshold_override(weights)
+
+
+def daily_settings_signature(profile: Dict, weights: Dict) -> str:
+    """Inputs that invalidate a daily list beyond its source/date/budget fields."""
+    config = load_provider_config()
+    inputs = {
+        "profile": profile,
+        "scoring": weights,
+        "embedding": (config.embed_provider, config.embed_model, config.embed_dimensions),
+        "openalex": _env_bool("PAPERFLOW_ENABLE_OPENALEX"),
+        "expand_topics": _env_bool("PAPERFLOW_EXPAND_TOPICS"),
+        "allow_stale": _env_bool(ALLOW_STALE_DAILY_FALLBACK_ENV),
+        "conference_access": os.environ.get("PAPERFLOW_CONFERENCE_ACCESS_MODE", "public"),
+    }
+    return hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
 
 
 def apply_relevance_threshold_override(weights: Dict) -> Dict:
     """Apply the desktop relevance slider to ranking thresholds."""
     adjusted = dict(weights or {})
+    adjusted["paperflow_relevance_threshold"] = 60
     raw = str(os.environ.get("PAPERFLOW_RELEVANCE_THRESHOLD", "") or "").strip()
     if raw:
         try:
@@ -506,15 +508,9 @@ def resolve_chat_id_for_user(user_id: str, profile: Dict = None) -> str:
     if profile and profile.get("feishu_chat_id"):
         return profile["feishu_chat_id"]
 
-    if os.path.exists(ROLE_META_PATH):
-        import json
-
-        with open(ROLE_META_PATH, "r", encoding="utf-8") as f:
-            roles_meta = json.load(f)
-
-        for role_info in roles_meta.get("roles", {}).values():
-            if role_info.get("user_id") == user_id and role_info.get("feishu_chat_id"):
-                return role_info["feishu_chat_id"]
+    for role_info in roles.load_roles_meta().get("roles", {}).values():
+        if role_info.get("user_id") == user_id and role_info.get("feishu_chat_id"):
+            return role_info["feishu_chat_id"]
 
     return ""
 
@@ -589,13 +585,7 @@ def infer_conference_key(paper: Dict) -> str:
 
 def compute_relevance_signal(paper: Dict, profile: Dict) -> float:
     """Estimate user-paper relevance independent of venue prestige."""
-    interest_sim = max(
-        0.0,
-        cosine_similarity(
-            paper.get("embedding", []),
-            profile.get("interest_vector", []),
-        ),
-    )
+    interest_sim = profile_updater.interest_similarity(paper, profile)
 
     topic_match = 0.0
     matched_weights = [
@@ -875,8 +865,8 @@ def prepare_paper_features(papers: List[Dict]) -> List[Dict]:
         return papers
 
     embedding_texts = [build_paper_text(paper) for paper in papers]
-    embeddings = embed_batch(embedding_texts)
     embedding_service = get_embedding_service()
+    embeddings = embedding_service.embed_batch(embedding_texts)
     print(f"Embedding descriptor: {embedding_service.descriptor}")
 
     for paper, embedding in zip(papers, embeddings):
@@ -1225,7 +1215,8 @@ def fetch_and_process_papers(
             return []
         start_day = (today - timedelta(days=max(1, int(fetch_days or 1)) - 1)).date()
         start_date = start_day.strftime("%Y%m%d")
-        per_category_limit = max(1, int(math.ceil(limit_per_source / max(1, len(arxiv_categories)))))
+        query_count = len(arxiv_categories) + len(arxiv_queries or [])
+        per_category_limit = max(1, math.ceil(limit_per_source / query_count))
 
         def fetch_one_category(category: str) -> List[Dict]:
             print(f"Fetching from arXiv {category} ({start_date} to {end_date})...")
@@ -1276,6 +1267,7 @@ def fetch_and_process_papers(
             results = [fetch_one_category(category) for category in arxiv_categories]
 
         for category_papers in results:
+            category_papers = category_papers[:max(0, limit_per_source - len(papers))]
             papers.extend(category_papers)
             if category_papers:
                 emit_fetched("arxiv", [{**paper, "source": "arxiv"} for paper in category_papers])
@@ -1771,6 +1763,47 @@ def format_push_card(
     return "\n".join(lines)
 
 
+def _save_push_batch(user_id: str, push_id: str, items: List[PaperWithScore], batch: Dict) -> None:
+    pending_wiki = []
+    with db_ops.transaction() as conn:
+        if not items:
+            db_ops.log_behavior(
+                user_id, push_id, None, "push_empty", "push", "empty_push",
+                metadata={**batch, "reason": "all_candidates_filtered"}, conn=conn,
+            )
+        for rank, item in enumerate(items, start=1):
+            paper = item.paper
+            paper_id = db_ops.save_paper(
+                arxiv_id=paper.get("arxiv_id"), doi=paper.get("doi"),
+                title=paper.get("title", ""), authors=paper.get("authors"),
+                abstract=paper.get("abstract", ""), categories=paper.get("categories"),
+                source=paper.get("source", "arxiv"), institution=paper.get("institution"),
+                venue=paper.get("venue") or paper.get("journal"), publish_date=paper.get("publish_date"),
+                embedding=paper.get("embedding"), embedding_model=paper.get("embedding_model"), conn=conn,
+            )
+            metadata = {
+                **batch,
+                "score": item.score, "category": item.category, "relevance_signal": item.relevance_signal,
+                "rank": rank, "paper_url": paper.get("paper_url") or paper.get("url"),
+                "venue": paper.get("venue") or paper.get("journal"),
+                **{key: paper.get(key) for key in (
+                    "url", "pdf_url", "doi_url", "openreview_url", "source", "journal", "publish_date",
+                )},
+                **{key: paper.get(key, []) for key in ("categories", "keywords", "topics")},
+            }
+            log_id = db_ops.log_behavior(
+                user_id, push_id, paper_id, "pushed", "push", item.category, metadata=metadata, conn=conn,
+            )
+            pending_wiki.append((item, paper_id, metadata, log_id))
+
+    for item, paper_id, metadata, log_id in pending_wiki:
+        item.paper["id"] = paper_id
+        ingest_pushed_paper_to_wiki(
+            user_id=user_id, push_id=push_id, paper=item.paper, category=item.category,
+            metadata=metadata, behavior_log_id=log_id,
+        )
+
+
 def daily_push(
     user_id: str = "user_001",
     days: int = 1,
@@ -1814,7 +1847,7 @@ def daily_push(
         print(f"Profile missing for user {user_id}, attempting runtime bootstrap...")
         try:
             runtime_bootstrap = importlib.import_module("scripts.runtime_bootstrap")
-            runtime_bootstrap.ensure_role_profiles(Path(PROJECT_ROOT))
+            runtime_bootstrap.ensure_role_profiles(runtime.paperflow_home())
             profile = get_profile(user_id)
         except Exception as exc:
             print(f"Runtime bootstrap failed while repairing profile: {exc}")
@@ -1823,16 +1856,22 @@ def daily_push(
         message = f"Profile not found for user {user_id}"
         print(f"Error: {message}")
         return {"success": False, "message": message}
+    stored_profile = profile
     normalized_profile = ensure_profile_schema(profile)
     initialized_profile = drift_engine.initialize_hidden_anchor(
         normalized_profile,
         strategy_mode=drift_engine.STRATEGY_REAL_USER,
     )
-    if initialized_profile.get("drift_state") != profile.get("drift_state"):
+    service = get_embedding_service()
+    if initialized_profile.get("interest_vector_model") != service.descriptor:
+        service.refresh_interest_vector(initialized_profile)
+    if (
+        initialized_profile.get("drift_state") != profile.get("drift_state")
+        or initialized_profile.get("interest_vector_model") != profile.get("interest_vector_model")
+    ):
         update_profile(user_id, initialized_profile)
-        profile = initialized_profile
-    else:
-        profile = normalized_profile
+        stored_profile = initialized_profile
+    profile = initialized_profile
     print(f"Profile loaded: {profile.get('version', 'unknown')}")
     if semantic_queries is None:
         semantic_queries = semantic_scholar_queries_from_profile(profile)
@@ -1845,6 +1884,7 @@ def daily_push(
 
     # 2. 加载权重配置
     weights = load_scoring_weights()
+    settings_signature = daily_settings_signature(stored_profile, weights)
     if push_limit is not None:
         resolved_push_limit = max(1, min(1000, int(push_limit)))
         weights["push_target_count"] = resolved_push_limit
@@ -1953,141 +1993,37 @@ def daily_push(
 
     # 5. 生成推送卡片
     date_str = datetime.now().strftime("%m-%d")
-    push_id = f"push_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+    push_id = f"push_{datetime.now().strftime('%Y%m%d_%H%M%S')}_{uuid4().hex}"
     push_card = format_push_card(scored_papers, profile, date_str, total_fetched=len(papers))
 
-    # 6. 保存推送记录到数据库
+    # Publish one complete batch. Progress, Wiki mirrors and outbound messages
+    # must never refer to a partially committed recommendation list.
     print(f"Saving push record: {push_id}")
-    if not scored_papers:
-        db_ops.log_behavior(
-            user_id=user_id,
-            push_id=push_id,
-            paper_id=None,
-            action="push_empty",
-            action_type="push",
-            category="empty_push",
-            metadata={
-                "paper_count": 0,
-                "total_fetched": len(papers),
-                "daily_limit": weights.get("paperflow_daily_limit"),
-                "push_target_count": weights.get("push_target_count"),
-                "push_max_count": weights.get("push_max_count"),
-                "limit_per_source": limit_per_source,
-                "relevance_threshold": weights.get("paperflow_relevance_threshold"),
-                "arxiv_categories": arxiv_categories or [],
-                "conferences": conferences or [],
-                "journals": journals or [],
-                "enable_semantic_scholar": bool(enable_semantic_scholar),
-                "enable_custom_rss": bool(enable_custom_rss),
-                "custom_rss_urls": custom_rss_urls or [],
-                "reason": "all_candidates_filtered",
-                "days": days,
-                "target_date": target_date,
-                "push_context": "daily_push",
-                **fallback_metadata,
-            },
-        )
-    for i, p in enumerate(scored_papers):
-        paper = p.paper
-        paper_id = paper.get("id")
-
-        # 如果论文不在数据库，先保存论文
-        if not paper_id:
-            # 生成新 ID
-            try:
-                paper_id = db_ops.save_paper(
-                    arxiv_id=paper.get("arxiv_id", ""),
-                    doi=paper.get("doi", ""),
-                    title=paper.get("title", ""),
-                    authors=paper.get("authors", []),
-                    abstract=paper.get("abstract", ""),
-                    categories=paper.get("categories", []),
-                    source=paper.get("source", "arxiv"),
-                    institution=paper.get("institution"),
-                    venue=paper.get("venue") or paper.get("journal"),
-                    publish_date=paper.get("publish_date"),
-                    embedding=paper.get("embedding"),
-                    embedding_model=paper.get("embedding_model"),
-                )
-                paper["id"] = paper_id
-            except Exception as e:
-                print(f"  Paper {i+1} save error: {e}")
-                # 继续尝试记录行为（可能论文已在数据库中）
-                # 尝试通过 arxiv_id 查找现有论文 ID
-                try:
-                    existing = db_ops.get_paper_by_arxiv_id(paper.get("arxiv_id", ""))
-                    if existing:
-                        paper_id = existing["id"]
-                        paper["id"] = paper_id
-                except Exception as lookup_error:
-                    # A bare `except` here also swallowed KeyboardInterrupt and
-                    # SystemExit, so Ctrl-C during a long pull was ignored.
-                    # Recovering the id is best-effort -- paper_id stays unset
-                    # and the behavior log below is skipped -- but report why it
-                    # failed instead of hiding it.
-                    print(f"  Paper {i+1} id lookup failed: {lookup_error}")
-
-        # 记录推送行为（无论论文是否新保存）
-        if paper_id:
-            try:
-                push_metadata = {
-                    "score": p.score,
-                    "category": p.category,
-                    "relevance_signal": p.relevance_signal,
-                    "rank": i + 1,
-                    "paper_count": len(scored_papers),
-                    "total_fetched": len(papers),
-                    "daily_limit": weights.get("paperflow_daily_limit"),
-                    "push_target_count": weights.get("push_target_count"),
-                    "push_max_count": weights.get("push_max_count"),
-                    "limit_per_source": limit_per_source,
-                    "fetch_days": days,
-                    "target_date": target_date,
-                    "relevance_threshold": weights.get("paperflow_relevance_threshold"),
-                    "arxiv_categories": arxiv_categories or [],
-                    "conferences": conferences or [],
-                    "journals": journals or [],
-                    "enable_semantic_scholar": bool(enable_semantic_scholar),
-                    "enable_custom_rss": bool(enable_custom_rss),
-                    "custom_rss_urls": custom_rss_urls or [],
-                    "push_context": "daily_push_fallback" if fallback_metadata.get("fallback_used") else "daily_push",
-                    "fallback_used": fallback_metadata.get("fallback_used", False),
-                    "fallback_days": fallback_metadata.get("fallback_days"),
-                    "fallback_relaxed": fallback_metadata.get("fallback_relaxed", False),
-                    # Preserve source links so downstream selected-paper reading
-                    # can still resolve the original landing page / PDF after DB reload.
-                    "url": paper.get("url"),
-                    "paper_url": paper.get("paper_url") or paper.get("url"),
-                    "pdf_url": paper.get("pdf_url"),
-                    "doi_url": paper.get("doi_url"),
-                    "openreview_url": paper.get("openreview_url"),
-                    "source": paper.get("source"),
-                    "journal": paper.get("journal"),
-                    "venue": paper.get("venue") or paper.get("journal"),
-                    "publish_date": paper.get("publish_date"),
-                    "categories": paper.get("categories", []),
-                    "keywords": paper.get("keywords", []),
-                    "topics": paper.get("topics", []),
-                }
-                behavior_log_id = db_ops.log_behavior(
-                    user_id=user_id,
-                    push_id=push_id,
-                    paper_id=paper_id,
-                    action="pushed",
-                    action_type="push",
-                    category=p.category,
-                    metadata=push_metadata,
-                )
-                ingest_pushed_paper_to_wiki(
-                    user_id=user_id,
-                    push_id=push_id,
-                    paper=paper,
-                    category=p.category,
-                    metadata=push_metadata,
-                    behavior_log_id=behavior_log_id,
-                )
-            except Exception as e:
-                print(f"  Paper {i+1} log error: {e}")
+    batch = {
+        "paper_count": len(scored_papers),
+        "total_fetched": len(papers),
+        "daily_limit": weights.get("paperflow_daily_limit"),
+        "push_target_count": weights.get("push_target_count"),
+        "push_max_count": weights.get("push_max_count"),
+        "limit_per_source": limit_per_source,
+        "relevance_threshold": weights.get("paperflow_relevance_threshold", 60),
+        "fetch_days": days,
+        "target_date": target_date or datetime.now().date().isoformat(),
+        "arxiv_categories": arxiv_categories or [],
+        "conferences": conferences or [],
+        "journals": journals or [],
+        "enable_semantic_scholar": bool(enable_semantic_scholar),
+        "enable_custom_rss": bool(enable_custom_rss),
+        "custom_rss_urls": custom_rss_urls or [],
+        "enable_openalex": _env_bool("PAPERFLOW_ENABLE_OPENALEX"),
+        "expand_topics": _env_bool("PAPERFLOW_EXPAND_TOPICS"),
+        "settings_signature": settings_signature,
+        "new_only": new_only,
+        "embedding_fallback": service.request_failed,
+        "push_context": "daily_push_fallback" if fallback_metadata["fallback_used"] else "daily_push",
+        **fallback_metadata,
+    }
+    _save_push_batch(user_id, push_id, scored_papers, batch)
 
     # 6. 输出
     if output_file:
@@ -2173,7 +2109,7 @@ if __name__ == "__main__":
 
     args = parser.parse_args()
 
-    daily_push(
+    result = daily_push(
         user_id=args.user_id,
         days=args.days,
         arxiv_categories=args.arxiv_categories,
@@ -2184,3 +2120,5 @@ if __name__ == "__main__":
         send_to_feishu=args.send_feishu,
         feishu_chat_id=args.chat_id
     )
+    if result is not None and not result.get("success"):
+        raise SystemExit(1)

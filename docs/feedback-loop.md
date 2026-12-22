@@ -38,6 +38,11 @@ paperflow feedback \
   --reply "1 3"
 ```
 
+By default, `paperflow feedback` records feedback locally. Add `--send-feishu`
+to request a Feishu confirmation and automatic reading reports for new selections.
+Use the exact push ID returned by `daily`, including its unique suffix. Older
+IDs still work for their original user.
+
 This records papers `1` and `3` as selected. On the first feedback for a push,
 the remaining unselected papers are treated as weak skipped signals. Later
 amendments only add newly selected papers, so a second reply does not erase the
@@ -58,8 +63,9 @@ In `paperflow gui`, the daily-push panel has two explicit actions:
 - select papers to read
 - mark papers as not interested
 
-Submitting either action records behavior logs, updates the profile, and
-refreshes local wiki metadata. If "提交并精读" is used, selected papers also
+Submitting a changed decision records the event and updates local wiki metadata.
+The profile learns once from each new selection or skip. Resubmitting unchanged
+choices and marking items for later leave the profile unchanged. If "提交并精读" is used, selected papers also
 generate reading reports after the feedback update.
 
 ## Feishu/Lark Flow

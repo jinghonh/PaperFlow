@@ -129,7 +129,8 @@ def test_daily_push_default_conferences_expand_to_supported_enabled_sources():
     assert set(conferences) == {"iclr", "icml", "neurips", "cvpr", "iccv", "eccv", "acl", "emnlp", "acmmm"}
 
 
-def test_daily_push_repairs_missing_profile_via_runtime_bootstrap(monkeypatch):
+def test_daily_push_repairs_missing_profile_via_runtime_bootstrap(monkeypatch, test_db_path):
+    monkeypatch.setattr(db_ops, "DB_PATH", test_db_path)
     state = {"bootstrapped": False}
     real_import = importlib.import_module
 
@@ -764,12 +765,10 @@ def test_prepare_paper_features_uses_embedding_service(monkeypatch):
     class FakeService:
         descriptor = "hash:hash:4"
 
+        def embed_batch(self, texts):
+            return [[0.1, 0.2, 0.3, 0.4] for _ in texts]
+
     monkeypatch.setattr(daily_push_agent, "get_embedding_service", lambda: FakeService())
-    monkeypatch.setattr(
-        daily_push_agent,
-        "embed_batch",
-        lambda texts: [[0.1, 0.2, 0.3, 0.4] for _ in texts],
-    )
 
     papers = [
         {

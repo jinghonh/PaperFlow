@@ -10,6 +10,7 @@ Feedback Agent - 反馈处理代理
 """
 
 import sys
+import sqlite3
 import os
 import re
 import json
@@ -201,14 +202,11 @@ def create_reading_reports_for_selection(
     if not selected or not send_to_feishu:
         return []
 
-    paper_ids: List[int] = []
-    for paper_num in sorted(selected):
-        idx = int(paper_num) - 1
-        if not (0 <= idx < len(papers)):
-            continue
-        paper = papers[idx]
-        resolved_id = paper.get("id")
-        paper_ids.append(int(resolved_id) if resolved_id is not None else int(paper_num))
+    # The reading API interprets in-range numbers as 1-based push positions.
+    # A database ID can be a valid position of a completely different paper.
+    paper_ids = sorted(n for n in selected if 1 <= n <= len(papers))
+    if not paper_ids:
+        return []
 
     reading_agent = importlib.import_module("agents.reading-agent.main")
     kwargs: Dict[str, Any] = {
@@ -248,7 +246,7 @@ def parse_user_reply(reply: str, papers: List[Dict] = None) -> Set[int]:
         选中的编号集合
     """
     selected: Set[int] = set()
-    max_paper_num = len(papers) if papers else 200
+    max_paper_num = len(papers) if papers is not None else 200
 
     # 快捷命令处理
     reply_lower = reply.lower().strip()
@@ -290,7 +288,7 @@ def parse_user_reply(reply: str, papers: List[Dict] = None) -> Set[int]:
             start = int(range_match.group(1))
             end = int(range_match.group(2))
             # 确保范围合理
-            if start <= end and end <= max_paper_num:
+            if 1 <= start <= end <= max_paper_num:
                 selected.update(range(start, end + 1))
         else:
             # 检查是否是单个数字
@@ -365,70 +363,30 @@ def format_number_ranges(numbers: Set[int]) -> str:
     return ", ".join(formatted)
 
 
-def get_existing_selected_numbers(user_id: str, push_id: str, papers: List[Dict]) -> Set[int]:
-    """Return paper numbers already selected for this user/push.
-
-    Feedback can arrive incrementally in chat, for example "1 2 3" followed by
-    "4". The second message should amend the same selection state instead of
-    treating 1-3 as newly skipped.
-    """
-    paper_id_to_number: Dict[int, int] = {}
-    for index, paper in enumerate(papers or [], start=1):
-        paper_id = paper.get("id")
-        if paper_id is None:
-            continue
-        try:
-            paper_id_to_number[int(paper_id)] = index
-        except (TypeError, ValueError):
-            continue
-
-    selected_numbers: Set[int] = set()
-    conn = db_ops.get_connection()
-    cursor = conn.cursor()
-    cursor.execute(
-        """
-        SELECT paper_id, metadata
-        FROM behavior_logs
-        WHERE user_id = ?
-          AND push_id = ?
-          AND action = 'selected'
-          AND action_type = 'selected'
-        ORDER BY id ASC
-        """,
-        (user_id, push_id),
-    )
-    rows = cursor.fetchall()
-    conn.close()
-
-    max_paper_num = len(papers or [])
+def get_push_feedback(user_id: str, push_id: str, papers: List[Dict]) -> Dict[int, str]:
+    """Last disposition per push position, including amendments from other clients."""
+    by_id = {p["id"]: i for i, p in enumerate(papers, 1) if p.get("id") is not None}
+    with db_ops.connection() as conn:
+        rows = conn.execute("""
+            SELECT paper_id, action, metadata FROM behavior_logs
+            WHERE user_id = ? AND push_id = ? AND action IN ('selected', 'skipped', 'later')
+            ORDER BY id
+        """, (user_id, push_id)).fetchall()
+    states = {}
     for row in rows:
-        metadata: Dict[str, Any] = {}
-        raw_metadata = row["metadata"] if "metadata" in row.keys() else None
-        if raw_metadata:
+        number = by_id.get(row["paper_id"])
+        if number is None:
             try:
-                parsed = json.loads(raw_metadata)
-                if isinstance(parsed, dict):
-                    metadata = parsed
-            except (TypeError, json.JSONDecodeError):
-                metadata = {}
+                number = int(json.loads(row["metadata"] or "{}")["paper_number"])
+            except (TypeError, ValueError, KeyError):
+                continue
+        if 1 <= number <= len(papers):
+            states[number] = row["action"]
+    return states
 
-        paper_number = metadata.get("paper_number")
-        try:
-            normalized_number = int(paper_number)
-        except (TypeError, ValueError):
-            normalized_number = None
 
-        if normalized_number is None:
-            paper_id = row["paper_id"] if "paper_id" in row.keys() else None
-            try:
-                normalized_number = paper_id_to_number.get(int(paper_id))
-            except (TypeError, ValueError):
-                normalized_number = None
-
-        if normalized_number is not None and 1 <= normalized_number <= max_paper_num:
-            selected_numbers.add(normalized_number)
-
-    return selected_numbers
+def get_existing_selected_numbers(user_id: str, push_id: str, papers: List[Dict]) -> Set[int]:
+    return {n for n, action in get_push_feedback(user_id, push_id, papers).items() if action == "selected"}
 
 
 def build_learning_signals(selected: Set[int], skipped: Set[int], papers: List[Dict]) -> List[str]:
@@ -545,6 +503,7 @@ def update_profile_based_on_selection(
     historical_selected_papers: Optional[List[Dict[str, Any]]] = None,
     current_timestamp: Optional[datetime] = None,
     feedback_strength_multiplier: float = 1.0,
+    conn: Optional[sqlite3.Connection] = None,
 ) -> Dict:
     """Update the profile via the unified drift-aware updater."""
     profile = get_profile(user_id)
@@ -579,13 +538,13 @@ def update_profile_based_on_selection(
         current_time=now,
         feedback_strength_multiplier=feedback_strength_multiplier,
     )
-    update_profile(user_id, updated_profile)
+    update_profile(user_id, updated_profile, conn=conn)
     return updated_profile
 
 
-def estimate_feedback_strength_multiplier(push_id: str, current_timestamp: datetime) -> tuple[float, Optional[float]]:
+def estimate_feedback_strength_multiplier(push_id: str, current_timestamp: datetime, *, user_id: Optional[str] = None) -> tuple[float, Optional[float]]:
     """Use reply latency as a lightweight reliability signal."""
-    push_info = get_push_papers(push_id) or {}
+    push_info = (get_push_papers(push_id, user_id=user_id) if user_id else get_push_papers(push_id)) or {}
     push_time_raw = push_info.get("push_time")
     if not push_time_raw:
         return 1.0, None
@@ -594,13 +553,8 @@ def estimate_feedback_strength_multiplier(push_id: str, current_timestamp: datet
     except ValueError:
         return 1.0, None
 
-    now = current_timestamp
-    if push_time.tzinfo and now.tzinfo is None:
-        now = now.replace(tzinfo=push_time.tzinfo)
-    elif now.tzinfo and push_time.tzinfo is None:
-        push_time = push_time.replace(tzinfo=now.tzinfo)
-
-    latency_seconds = max(0.0, (now - push_time).total_seconds())
+    # Naive caller timestamps represent the local wall clock.
+    latency_seconds = max(0.0, current_timestamp.timestamp() - push_time.timestamp())
     if latency_seconds <= 15 * 60:
         return 1.15, latency_seconds
     if latency_seconds <= 60 * 60:
@@ -619,7 +573,7 @@ def process_feedback(
     papers: List[Dict],
     feishu_user_id: Optional[str] = None,
     chat_id: Optional[str] = None,
-    send_to_feishu: bool = True,
+    send_to_feishu: bool = False,
     auto_create_reports: Optional[bool] = None
 ) -> Dict[str, Any]:
     """
@@ -655,7 +609,8 @@ def process_feedback(
             send_text(target_id, message, use_chat_id=use_chat_id)
         return {"status": "error", "message": message}
 
-    previously_selected = get_existing_selected_numbers(user_id, push_id, papers)
+    previous = get_push_feedback(user_id, push_id, papers)
+    previously_selected = {n for n, action in previous.items() if action == "selected"}
     selected = set() if is_none_command else previously_selected | parsed_selected
     newly_selected = set() if is_none_command else parsed_selected - previously_selected
 
@@ -665,7 +620,7 @@ def process_feedback(
     if newly_selected != parsed_selected:
         print(f"Newly selected in this reply: {sorted(newly_selected)}")
     current_timestamp = datetime.now()
-    feedback_strength_multiplier, feedback_latency_seconds = estimate_feedback_strength_multiplier(push_id, current_timestamp)
+    feedback_strength_multiplier, feedback_latency_seconds = estimate_feedback_strength_multiplier(push_id, current_timestamp, user_id=user_id)
     history_before_update = get_recent_selected_papers(
         user_id,
         limit=60,
@@ -708,7 +663,7 @@ def process_feedback(
 
     all_numbers = set(range(1, len(papers) + 1))
     skipped = all_numbers - selected
-    if previously_selected and (newly_selected or parsed_selected):
+    if previously_selected and newly_selected:
         log_behavior(
             user_id=user_id,
             push_id=push_id,
@@ -724,9 +679,11 @@ def process_feedback(
             },
         )
 
-    should_log_skipped = is_none_command or not previously_selected
-    if should_log_skipped:
-        for paper_num in skipped:
+    newly_skipped = set()
+    if is_none_command or not previously_selected:
+        newly_skipped = {n for n in skipped if previous.get(n) != "skipped"}
+    if newly_skipped:
+        for paper_num in newly_skipped:
             idx = paper_num - 1
             if 0 <= idx < len(papers):
                 paper = papers[idx]
@@ -764,23 +721,20 @@ def process_feedback(
     updated_profile: Dict[str, Any] = {}
     if skip_profile_learning:
         reliability_note = "本次使用了 all lock 快捷模式，我会把它视为忙碌日结果，只保留阅读队列，不把这次反馈计入偏好学习。"
-    else:
-        selected_for_learning = set(selected) if not previously_selected else set(newly_selected)
-        skipped_for_learning = set(skipped) if (is_none_command or not previously_selected) else set()
+    elif newly_selected or newly_skipped:
+        selected_for_learning = newly_selected
+        skipped_for_learning = newly_skipped
         profile_before_update = get_profile(user_id) or {}
-        if selected_for_learning or skipped_for_learning or is_none_command:
-            updated_profile = update_profile_based_on_selection(
-                user_id,
-                list(selected_for_learning),
-                papers,
-                skipped_paper_ids=list(skipped_for_learning),
-                historical_selected_papers=history_before_update,
-                current_timestamp=current_timestamp,
-                feedback_strength_multiplier=feedback_strength_multiplier,
-            )
-        else:
-            updated_profile = get_profile(user_id) or {}
-        evidence_numbers = sorted(set(selected_for_learning) | set(skipped_for_learning))
+        updated_profile = update_profile_based_on_selection(
+            user_id,
+            sorted(selected_for_learning),
+            papers,
+            skipped_paper_ids=sorted(skipped_for_learning),
+            historical_selected_papers=history_before_update,
+            current_timestamp=current_timestamp,
+            feedback_strength_multiplier=feedback_strength_multiplier,
+        )
+        evidence_numbers = sorted(selected_for_learning | skipped_for_learning)
         evidence_papers = [
             papers[paper_num - 1]
             for paper_num in evidence_numbers
@@ -811,7 +765,7 @@ def process_feedback(
                 "skipped_count": len(skipped),
                 "newly_selected_count": len(newly_selected),
                 "previously_selected_count": len(previously_selected),
-                "skipped_for_learning_count": len(skipped_for_learning if not skip_profile_learning else []),
+                "skipped_for_learning_count": len(skipped_for_learning),
                 "feedback_latency_seconds": round(float(feedback_latency_seconds), 2) if feedback_latency_seconds is not None else None,
                 "feedback_strength_multiplier": round(float(feedback_strength_multiplier), 4),
                 "explanation": drift_state.get("explanation", ""),
@@ -831,7 +785,7 @@ def process_feedback(
         newly_selected=newly_selected,
         previously_selected=set() if is_none_command else previously_selected,
         skipped_label="跳过" if is_none_command else "暂未选择",
-        profile_updated=not skip_profile_learning,
+        profile_updated=not skip_profile_learning and bool(newly_selected or newly_skipped),
         reliability_note=reliability_note,
     )
 
@@ -885,14 +839,14 @@ if __name__ == "__main__":
     parser.add_argument("--user-id", type=str, default="user_001", help="用户 ID")
     parser.add_argument("--push-id", type=str, required=True, help="推送 ID")
     parser.add_argument("--reply", type=str, required=True, help="用户回复文本")
-    parser.add_argument("--send-feishu", action="store_true", default=True, help="发送到飞书")
+    parser.add_argument("--send-feishu", action="store_true", help="发送到飞书")
     parser.add_argument("--feishu-user-id", type=str, help="飞书用户 ID")
 
     args = parser.parse_args()
 
     # 从数据库获取推送的论文列表
-    push_info = db_ops.get_push_papers(args.push_id)
-    if not push_info:
+    push_info = db_ops.get_push_papers(args.push_id, user_id=args.user_id)
+    if not push_info or not push_info.get("papers"):
         print(f"Error: Push record not found for {args.push_id}")
         sys.exit(1)
 
@@ -914,7 +868,10 @@ if __name__ == "__main__":
         push_id=args.push_id,
         reply=args.reply,
         papers=papers,
-        feishu_user_id=feishu_user_id if args.send_feishu else None
+        feishu_user_id=feishu_user_id if args.send_feishu else None,
+        send_to_feishu=args.send_feishu,
     )
 
     print(f"\nResult: {json.dumps(result, indent=2, ensure_ascii=False)}")
+    if result["status"] != "success":
+        raise SystemExit(1)

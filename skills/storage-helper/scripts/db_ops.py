@@ -13,8 +13,8 @@ import os
 import sqlite3
 import json
 import uuid
-from contextlib import contextmanager
-from datetime import datetime, timedelta
+from contextlib import contextmanager, nullcontext
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Iterator, Optional, List, Dict, Any
 
@@ -194,6 +194,12 @@ def _derive_push_metadata_from_papers(papers: List[Dict[str, Any]]) -> Dict[str,
         "push_max_count",
         "limit_per_source",
         "fetch_days",
+        "target_date",
+        "settings_signature",
+        "new_only",
+        "embedding_fallback",
+        "enable_openalex",
+        "expand_topics",
         "relevance_threshold",
         "arxiv_categories",
         "conferences",
@@ -313,6 +319,7 @@ def init_db() -> None:
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_papers_pushed ON papers(pushed) WHERE pushed = FALSE")
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_behavior_user ON behavior_logs(user_id)")
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_behavior_push ON behavior_logs(push_id)")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_feedback_paper ON behavior_logs(user_id, push_id, paper_id, id)")
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_behavior_timestamp ON behavior_logs(timestamp)")
 
     conn.commit()
@@ -635,46 +642,29 @@ def save_paper(
     publish_date: str = None,
     embedding: List[float] = None,
     embedding_model: str = None,
+    *,
+    conn: Optional[sqlite3.Connection] = None,
 ) -> int:
-    """
-    Save a paper to database
-
-    Returns:
-        Paper ID (existing or new)
-    """
-    conn = get_connection()
-    cursor = conn.cursor()
-
+    """Save a paper and return its database ID, optionally as part of a batch."""
     normalized_arxiv_id = _normalize_identifier(arxiv_id)
     normalized_doi = _normalize_identifier(doi)
     normalized_title = (title or "").strip()
+    with (transaction() if conn is None else nullcontext(conn)) as conn:
+        if not conn.in_transaction:
+            conn.execute("BEGIN IMMEDIATE")
+        cursor = conn.cursor()
+        for column, value in (("arxiv_id", normalized_arxiv_id), ("doi", normalized_doi), ("title", normalized_title)):
+            if not value:
+                continue
+            row = cursor.execute(f"SELECT id FROM papers WHERE {column} = ?", (value,)).fetchone()
+            if row:
+                if embedding and embedding_model:
+                    cursor.execute("""
+                        UPDATE papers SET embedding = ?, embedding_model = ?
+                        WHERE id = ? AND (embedding IS NULL OR embedding_model IS NOT ?)
+                    """, (json.dumps(embedding), embedding_model, row["id"], embedding_model))
+                return row["id"]
 
-    # 检查是否已存在（优先使用 arxiv_id）
-    if normalized_arxiv_id:
-        cursor.execute("SELECT id FROM papers WHERE arxiv_id = ?", (normalized_arxiv_id,))
-        row = cursor.fetchone()
-        if row:
-            conn.close()
-            return row['id']
-
-    # 如果 arxiv_id 为空，使用 doi 检查
-    if normalized_doi:
-        cursor.execute("SELECT id FROM papers WHERE doi = ?", (normalized_doi,))
-        row = cursor.fetchone()
-        if row:
-            conn.close()
-            return row['id']
-
-    # 如果 arxiv_id 和 doi 都为空，使用 title 检查（避免完全重复）
-    if normalized_title:
-        cursor.execute("SELECT id FROM papers WHERE title = ?", (normalized_title,))
-        row = cursor.fetchone()
-        if row:
-            conn.close()
-            return row['id']
-
-    try:
-        # 插入新论文
         cursor.execute("""
             INSERT INTO papers (
                 arxiv_id, doi, title, authors, institution, abstract,
@@ -698,31 +688,7 @@ def save_paper(
             # the string comparisons elsewhere in this module stay valid.
             datetime.now().isoformat(sep=" ")
         ))
-        conn.commit()
-        paper_id = cursor.lastrowid
-        return paper_id
-    except sqlite3.IntegrityError:
-        # 数据库里可能已有同一论文，回退到查找现有记录。
-        lookup_sql = None
-        lookup_value = None
-        if normalized_arxiv_id:
-            lookup_sql = "SELECT id FROM papers WHERE arxiv_id = ?"
-            lookup_value = normalized_arxiv_id
-        elif normalized_doi:
-            lookup_sql = "SELECT id FROM papers WHERE doi = ?"
-            lookup_value = normalized_doi
-        elif normalized_title:
-            lookup_sql = "SELECT id FROM papers WHERE title = ?"
-            lookup_value = normalized_title
-
-        if lookup_sql and lookup_value is not None:
-            cursor.execute(lookup_sql, (lookup_value,))
-            row = cursor.fetchone()
-            if row:
-                return row["id"]
-        raise
-    finally:
-        conn.close()
+        return cursor.lastrowid
 
 
 def get_profile(user_id: str) -> Optional[Dict]:
@@ -750,9 +716,9 @@ def get_paper_by_arxiv_id(arxiv_id: str) -> Optional[Dict]:
     return None
 
 
-def update_profile(user_id: str, profile_json: Dict) -> bool:
-    """Update user profile"""
-    with transaction() as conn:
+def update_profile(user_id: str, profile_json: Dict, *, conn: Optional[sqlite3.Connection] = None) -> bool:
+    """Update a profile, optionally in the same transaction as its feedback."""
+    with (transaction() if conn is None else nullcontext(conn)) as conn:
         conn.execute("""
             UPDATE profiles
             SET profile_json = ?, version = ?, updated_at = CURRENT_TIMESTAMP
@@ -872,21 +838,19 @@ def log_behavior(
     action: str,
     action_type: str,
     category: str = "",
-    metadata: Optional[Dict] = None
+    metadata: Optional[Dict] = None,
+    *,
+    conn: Optional[sqlite3.Connection] = None,
 ) -> int:
-    """Log user behavior"""
-    conn = get_connection()
-    cursor = conn.cursor()
-    cursor.execute("""
-        INSERT INTO behavior_logs
-        (user_id, push_id, paper_id, action, action_type, category, metadata)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
-    """, (user_id, push_id, paper_id, action, action_type, category,
-          json.dumps(metadata) if metadata else None))
-    conn.commit()
-    log_id = cursor.lastrowid
-    conn.close()
-    return log_id
+    """Log an event, committing only if the caller does not own the transaction."""
+    with (transaction() if conn is None else nullcontext(conn)) as conn:
+        cursor = conn.execute("""
+            INSERT INTO behavior_logs
+            (user_id, push_id, paper_id, action, action_type, category, metadata)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+        """, (user_id, push_id, paper_id, action, action_type, category,
+              json.dumps(metadata) if metadata else None))
+        return cursor.lastrowid
 
 
 def _build_created_report_record(row: sqlite3.Row, metadata: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
@@ -1174,7 +1138,7 @@ def get_behavior_logs(user_id: str, start_date: str, end_date: str) -> List[Dict
     cursor = conn.cursor()
     cursor.execute("""
         SELECT * FROM behavior_logs
-        WHERE user_id = ? AND date(timestamp) BETWEEN ? AND ?
+        WHERE user_id = ? AND date(timestamp, 'localtime') BETWEEN ? AND ?
         ORDER BY timestamp ASC
     """, (user_id, start_date, end_date))
     rows = cursor.fetchall()
@@ -1347,150 +1311,32 @@ def get_recent_pushes(user_id: str, limit: int = 50) -> List[Dict]:
 
 
 def get_latest_push(user_id: str) -> Optional[Dict]:
-    """
-    Get the latest push information for a user
-
-    Args:
-        user_id: User ID
-
-    Returns:
-        Push information with papers list
-    """
-    conn = get_connection()
-    cursor = conn.cursor()
-
-    # Get the latest real push_id from behavior logs
-    cursor.execute("""
-        SELECT push_id, MAX(timestamp) as timestamp
-        FROM behavior_logs
-        WHERE user_id = ?
-          AND action IN ('pushed', 'push_empty')
-        GROUP BY push_id
-        ORDER BY timestamp DESC, push_id DESC
-        LIMIT 1
-    """, (user_id,))
-
-    row = cursor.fetchone()
-    if not row:
-        conn.close()
-        return None
-
-    push_id = row['push_id']
-    push_time = row['timestamp']
-
-    # Get all papers in this push with their category and rank from metadata.
-    cursor.execute("""
-        SELECT p.*, bl.id as behavior_log_id, bl.metadata as bl_metadata FROM papers p
-        JOIN behavior_logs bl ON p.id = bl.paper_id
-        WHERE bl.user_id = ? AND bl.push_id = ? AND bl.action = 'pushed'
-        ORDER BY bl.id ASC
-    """, (user_id, push_id))
-
-    papers = [_build_paper_dict(row, metadata_key="bl_metadata") for row in cursor.fetchall()]
-    papers.sort(key=lambda paper: (paper.get("rank", 10**9), paper.get("behavior_log_id", 10**9)))
-
-    cursor.execute(
-        """
-        SELECT metadata
-        FROM behavior_logs
-        WHERE user_id = ?
-          AND push_id = ?
-          AND action = 'push_empty'
-        ORDER BY id DESC
-        LIMIT 1
-        """,
-        (user_id, push_id),
-    )
-    metadata_row = cursor.fetchone()
-    push_metadata = _load_json_metadata(metadata_row["metadata"]) if metadata_row else {}
-    if not push_metadata:
-        push_metadata = _derive_push_metadata_from_papers(papers)
-
-    conn.close()
-
-    return {
-        "push_id": push_id,
-        "push_time": push_time,
-        "papers": papers,
-        "metadata": push_metadata,
-    }
+    """Find the newest batch; use insertion order for same-second pushes."""
+    with connection() as conn:
+        row = conn.execute("""
+            SELECT push_id FROM behavior_logs
+            WHERE user_id = ? AND action IN ('pushed', 'push_empty')
+            ORDER BY timestamp DESC, id DESC LIMIT 1
+        """, (user_id,)).fetchone()
+        return _read_push(conn, user_id, row["push_id"]) if row else None
 
 
 def get_push_for_date(user_id: str, target_date: str) -> Optional[Dict]:
-    """
-    Get the latest real push for a user on a specific local date.
-
-    Args:
-        user_id: User ID
-        target_date: YYYY-MM-DD date string
-
-    Returns:
-        Push information with papers list, or None when no push exists that day
-    """
-    conn = get_connection()
-    cursor = conn.cursor()
-
-    cursor.execute(
-        """
-        SELECT push_id, MAX(timestamp) as timestamp
-        FROM behavior_logs
-        WHERE user_id = ?
-          AND action IN ('pushed', 'push_empty')
-          AND date(timestamp) = ?
-        GROUP BY push_id
-        ORDER BY timestamp DESC, push_id DESC
-        LIMIT 1
-        """,
-        (user_id, target_date),
-    )
-
-    row = cursor.fetchone()
-    if not row:
-        conn.close()
-        return None
-
-    push_id = row["push_id"]
-    push_time = row["timestamp"]
-
-    cursor.execute(
-        """
-        SELECT p.*, bl.id as behavior_log_id, bl.metadata as bl_metadata FROM papers p
-        JOIN behavior_logs bl ON p.id = bl.paper_id
-        WHERE bl.user_id = ? AND bl.push_id = ? AND bl.action = 'pushed'
-        ORDER BY bl.id ASC
-        """,
-        (user_id, push_id),
-    )
-
-    papers = [_build_paper_dict(row, metadata_key="bl_metadata") for row in cursor.fetchall()]
-    papers.sort(key=lambda paper: (paper.get("rank", 10**9), paper.get("behavior_log_id", 10**9)))
-
-    cursor.execute(
-        """
-        SELECT metadata
-        FROM behavior_logs
-        WHERE user_id = ?
-          AND push_id = ?
-          AND action = 'push_empty'
-        ORDER BY id DESC
-        LIMIT 1
-        """,
-        (user_id, push_id),
-    )
-    metadata_row = cursor.fetchone()
-    push_metadata = _load_json_metadata(metadata_row["metadata"]) if metadata_row else {}
-    if not push_metadata:
-        push_metadata = _derive_push_metadata_from_papers(papers)
-    push_metadata["cached_for_date"] = target_date
-
-    conn.close()
-
-    return {
-        "push_id": push_id,
-        "push_time": push_time,
-        "papers": papers,
-        "metadata": push_metadata,
-    }
+    """Look up the requested paper date, including historical pulls made today."""
+    with connection() as conn:
+        row = conn.execute("""
+            SELECT push_id FROM behavior_logs
+            WHERE user_id = ? AND action IN ('pushed', 'push_empty')
+              AND COALESCE(
+                  CASE WHEN json_valid(metadata) THEN NULLIF(json_extract(metadata, '$.target_date'), '') END,
+                  date(timestamp, 'localtime')
+              ) = ?
+            ORDER BY timestamp DESC, id DESC LIMIT 1
+        """, (user_id, target_date)).fetchone()
+        push = _read_push(conn, user_id, row["push_id"]) if row else None
+    if push:
+        push["metadata"]["cached_for_date"] = target_date
+    return push
 
 
 def _get_latest_selection_clear_log_id(cursor: sqlite3.Cursor, user_id: str) -> Optional[int]:
@@ -1512,6 +1358,18 @@ def _get_latest_selection_clear_log_id(cursor: sqlite3.Cursor, user_id: str) -> 
     return int(clear_id) if clear_id is not None else None
 
 
+# An amended decision supersedes the earlier event for the same paper.
+# Keep the append-only log, but only learn from and queue active selections.
+_CURRENT_SELECTION = """
+    bl.action = 'selected' AND NOT EXISTS (
+        SELECT 1 FROM behavior_logs newer
+        WHERE newer.user_id = bl.user_id AND newer.push_id = bl.push_id
+          AND newer.paper_id = bl.paper_id AND newer.id > bl.id
+          AND newer.action IN ('selected', 'skipped', 'later')
+    )
+"""
+
+
 def get_latest_selected_papers(user_id: str) -> Optional[Dict]:
     """
     Get the latest selected-paper batch for a user.
@@ -1523,22 +1381,12 @@ def get_latest_selected_papers(user_id: str) -> Optional[Dict]:
     cursor = conn.cursor()
 
     clear_after_log_id = _get_latest_selection_clear_log_id(cursor, user_id)
-    latest_batch_sql = """
-        SELECT push_id, MAX(timestamp) AS timestamp
-        FROM behavior_logs
-        WHERE user_id = ?
-          AND action = 'selected'
-    """
-    latest_batch_params: List[Any] = [user_id]
-    if clear_after_log_id is not None:
-        latest_batch_sql += " AND id > ?"
-        latest_batch_params.append(clear_after_log_id)
-    latest_batch_sql += """
-        GROUP BY push_id
-        ORDER BY timestamp DESC, push_id DESC
-        LIMIT 1
-    """
-    cursor.execute(latest_batch_sql, latest_batch_params)
+    cursor.execute(f"""
+        SELECT bl.push_id, bl.timestamp
+        FROM behavior_logs bl
+        WHERE bl.user_id = ? AND bl.id > ? AND {_CURRENT_SELECTION}
+        ORDER BY bl.timestamp DESC, bl.id DESC LIMIT 1
+    """, (user_id, clear_after_log_id or 0))
 
     row = cursor.fetchone()
     if not row:
@@ -1549,7 +1397,7 @@ def get_latest_selected_papers(user_id: str) -> Optional[Dict]:
     selection_time = row["timestamp"]
 
     cursor.execute(
-        """
+        f"""
         SELECT p.*, bl.id AS behavior_log_id, bl.metadata AS bl_metadata,
                push_bl.metadata AS push_metadata
         FROM papers p
@@ -1560,11 +1408,11 @@ def get_latest_selected_papers(user_id: str) -> Optional[Dict]:
          AND push_bl.paper_id = bl.paper_id
          AND push_bl.action = 'pushed'
         WHERE bl.user_id = ?
-          AND bl.push_id = ?
-          AND bl.action = 'selected'
+          AND bl.push_id = ? AND bl.id > ?
+          AND {_CURRENT_SELECTION}
         ORDER BY bl.id ASC
         """,
-        (user_id, push_id),
+        (user_id, push_id, clear_after_log_id or 0),
     )
 
     papers = [
@@ -1658,15 +1506,15 @@ def get_recent_selected_papers(
     """
     normalized_limit = max(1, int(limit))
     normalized_days = max(1, int(days))
-    since_timestamp = (datetime.now() - timedelta(days=normalized_days)).isoformat(sep=" ")
+    since_timestamp = (datetime.now(timezone.utc) - timedelta(days=normalized_days)).replace(tzinfo=None).isoformat(sep=" ")
 
     conn = get_connection()
     cursor = conn.cursor()
 
-    sql = """
+    sql = f"""
         SELECT p.*,
                bl.id AS behavior_log_id,
-               bl.timestamp AS selected_at,
+               datetime(bl.timestamp, 'localtime') AS selected_at,
                bl.metadata AS selected_metadata,
                push_bl.metadata AS push_metadata
         FROM behavior_logs bl
@@ -1677,7 +1525,7 @@ def get_recent_selected_papers(
          AND push_bl.paper_id = bl.paper_id
          AND push_bl.action = 'pushed'
         WHERE bl.user_id = ?
-          AND bl.action = 'selected'
+          AND {_CURRENT_SELECTION}
           AND bl.action_type = 'selected'
           AND bl.timestamp >= ?
     """
@@ -1685,7 +1533,8 @@ def get_recent_selected_papers(
 
     if before_timestamp:
         sql += " AND bl.timestamp < ?"
-        params.append(before_timestamp)
+        boundary = datetime.fromisoformat(before_timestamp).astimezone(timezone.utc)
+        params.append(boundary.replace(tzinfo=None).isoformat(sep=" "))
 
     sql += """
         ORDER BY bl.timestamp DESC, bl.id DESC
@@ -1705,9 +1554,6 @@ def get_recent_selected_papers(
         )
         for row in rows
     ]
-    for paper in papers:
-        paper["selected_at"] = paper.get("selected_at")
-
     papers.reverse()
     return papers
 
@@ -1817,71 +1663,47 @@ def get_recent_reading_signal(
     return None
 
 
-def get_push_papers(push_id: str) -> Optional[Dict]:
-    """
-    Get all papers for a specific push ID
+def get_push_papers(push_id: str, user_id: Optional[str] = None) -> Optional[Dict]:
+    """Read a user's batch. Legacy callers may only resolve unambiguous IDs."""
+    with connection() as conn:
+        if user_id is None:
+            owners = conn.execute("""
+                SELECT DISTINCT user_id FROM behavior_logs
+                WHERE push_id = ? AND action IN ('pushed', 'push_empty') LIMIT 2
+            """, (push_id,)).fetchall()
+            if len(owners) != 1:
+                return None
+            user_id = owners[0]["user_id"]
+        return _read_push(conn, user_id, push_id)
 
-    Args:
-        push_id: Push ID
 
-    Returns:
-        Push information with papers list
-    """
-    conn = get_connection()
-    cursor = conn.cursor()
-
-    # Get push time
-    cursor.execute("""
-        SELECT DISTINCT push_id, timestamp
-        FROM behavior_logs
-        WHERE push_id = ?
-        ORDER BY timestamp ASC
-        LIMIT 1
-    """, (push_id,))
-
-    row = cursor.fetchone()
-    if not row:
-        conn.close()
+def _read_push(conn: sqlite3.Connection, user_id: str, push_id: str) -> Optional[Dict]:
+    # All lookups, including the empty-batch metadata, share the same owner filter.
+    rows = conn.execute("""
+        SELECT p.*, bl.id AS behavior_log_id, bl.action, bl.timestamp AS push_time,
+               bl.metadata AS bl_metadata
+        FROM behavior_logs bl
+        LEFT JOIN papers p ON bl.paper_id = p.id
+        WHERE bl.user_id = ? AND bl.push_id = ? AND bl.action IN ('pushed', 'push_empty')
+        ORDER BY bl.id
+    """, (user_id, push_id)).fetchall()
+    if not rows:
         return None
-
-    push_time = row['timestamp']
-
-    # Get all papers in this push with metadata.
-    cursor.execute("""
-        SELECT p.*, bl.id as behavior_log_id, bl.metadata
-        FROM papers p
-        JOIN behavior_logs bl ON p.id = bl.paper_id
-        WHERE bl.push_id = ? AND bl.action = 'pushed'
-        ORDER BY bl.id ASC
-    """, (push_id,))
-
-    papers = [_build_paper_dict(row) for row in cursor.fetchall()]
-    papers.sort(key=lambda paper: (paper.get("rank", 10**9), paper.get("behavior_log_id", 10**9)))
-
-    cursor.execute(
-        """
-        SELECT metadata
-        FROM behavior_logs
-        WHERE push_id = ?
-          AND action = 'push_empty'
-        ORDER BY id DESC
-        LIMIT 1
-        """,
-        (push_id,),
-    )
-    metadata_row = cursor.fetchone()
-    push_metadata = _load_json_metadata(metadata_row["metadata"]) if metadata_row else {}
-    if not push_metadata:
-        push_metadata = _derive_push_metadata_from_papers(papers)
-
-    conn.close()
-
-    return {
-        "push_id": push_id,
-        "push_time": push_time,
-        "papers": papers,
-        "metadata": push_metadata,
-    }
+    papers = [
+        _build_paper_dict(row, metadata_key="bl_metadata")
+        for row in rows if row["action"] == "pushed" and row["id"] is not None
+    ]
+    papers.sort(key=lambda p: (p.get("rank", 10**9), p["behavior_log_id"]))
+    metadata = _derive_push_metadata_from_papers(papers) if papers else _load_json_metadata(rows[0]["bl_metadata"])
+    # SQLite CURRENT_TIMESTAMP stores UTC without an offset. Expose an
+    # unambiguous local timestamp to both the UI and feedback calculations.
+    stamp = rows[0]["push_time"]
+    if stamp:
+        parsed = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        stamp = parsed.astimezone().isoformat(sep=" ")
+    return {"push_id": push_id, "push_time": stamp, "papers": papers, "metadata": metadata}
 
 
 # ============== Task Status Operations ==============

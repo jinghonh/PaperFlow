@@ -643,6 +643,7 @@ def test_handle_profile_update_negative_unknown_topic_does_not_create_new_direct
 
 
 def test_handle_profile_update_decreases_language_family_topics_together(test_db_path, monkeypatch):
+    monkeypatch.setenv("PAPERFLOW_EMBED_DIMENSIONS", "1024")
     db_ops.DB_PATH = test_db_path
     master_coordinator.db_ops.DB_PATH = test_db_path
 
@@ -779,6 +780,7 @@ def test_parse_google_scholar_profile_html_extracts_metadata():
 
 
 def test_cold_start_merges_google_scholar_signals_into_profile(test_db_path, monkeypatch):
+    monkeypatch.setenv("PAPERFLOW_EMBED_DIMENSIONS", "1024")
     db_ops.DB_PATH = test_db_path
     coldstart_agent.db_ops.DB_PATH = test_db_path
 

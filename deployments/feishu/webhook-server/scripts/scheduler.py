@@ -14,15 +14,16 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from paperflow import roles, runtime
+
 try:
     from zoneinfo import ZoneInfo
 except ImportError:  # pragma: no cover - Python 3.9+ should provide this
     ZoneInfo = None
 
 
-ROOT_DIR = Path(__file__).resolve().parents[4]
-DATA_DIR = ROOT_DIR / "data"
-ROLE_META_PATH = DATA_DIR / "roles.json"
+DATA_DIR = runtime.data_dir()
+ROLE_META_PATH = roles.roles_path()
 SCHEDULER_STATE_PATH = DATA_DIR / "scheduler_state.json"
 
 LOGGER = logging.getLogger("paperflow-scheduler")

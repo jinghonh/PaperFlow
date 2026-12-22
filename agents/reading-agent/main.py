@@ -23,6 +23,7 @@ import inspect
 import io
 import zipfile
 import time
+from uuid import uuid4
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from html import unescape
 from datetime import datetime
@@ -50,7 +51,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 # 使用 importlib 导入带连字符的模块
 import importlib
 
-from paperflow import env as shared_env
+from paperflow import env as shared_env, runtime
 
 # 飞书报告器
 feishu_reporter = importlib.import_module("deployments.feishu.feishu-reporter.scripts.feishu_reporter")
@@ -205,7 +206,9 @@ def _resolve_configured_dir(
     category: str = "",
 ) -> Path:
     configured = os.environ.get(env_name, "").strip()
-    base_dir = Path(configured).expanduser() if configured else PROJECT_ROOT / default_relative
+    base_dir = (
+        Path(configured).expanduser() if configured else runtime.data_dir() / Path(default_relative).relative_to("data")
+    )
     if not base_dir.is_absolute():
         base_dir = PROJECT_ROOT / base_dir
     if user_id and not configured:
@@ -213,7 +216,6 @@ def _resolve_configured_dir(
             base_dir,
             user_id,
             category=category,
-            project_root=PROJECT_ROOT,
         )
     obsidian_dir = _obsidian_month_dir(base_dir, paper or {}, category)
     if obsidian_dir is not None:
@@ -2022,13 +2024,14 @@ def _daily_note_category(paper: Dict[str, Any], report_payload: Dict[str, Any]) 
 
 def _daily_note_entry(
     *,
+    user_id: str = "",
     paper: Dict[str, Any],
     report_payload: Dict[str, Any],
     report_path: Path,
     report_content: str,
 ) -> str:
     title = _clean_text(paper.get("title")) or report_path.stem
-    marker_key = _clean_text(paper.get("arxiv_id") or paper.get("doi") or title)
+    marker_key = user_id + ":" + _clean_text(paper.get("arxiv_id") or paper.get("doi") or title)
     marker = f"<!-- paperflow:{hashlib.sha1(marker_key.encode('utf-8')).hexdigest()[:16]} -->"
     note_link = _obsidian_note_link(report_path)
     pdf_url = _clean_text(paper.get("pdf_url")) or _get_direct_pdf_url(paper)
@@ -2116,6 +2119,7 @@ def _sync_obsidian_daily_note(
     daily_note.parent.mkdir(parents=True, exist_ok=True)
     category = _daily_note_category(paper, report_payload)
     entry = _daily_note_entry(
+        user_id=user_id,
         paper=paper,
         report_payload=report_payload,
         report_path=report_path,
@@ -2616,6 +2620,21 @@ def _sync_obsidian_toc(daily_note: Path) -> None:
     toc.write_text(current.rstrip() + ("\n" if current.strip() else "") + entry + "\n", encoding="utf-8")
 
 
+def _publish_report(path: Path, content: str) -> None:
+    """Preserve prior edits and publish a complete Markdown file in one rename."""
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as temp:
+        staged = Path(temp.name)
+    try:
+        staged.write_text(content, encoding="utf-8")
+        if path.is_file():
+            versions = path.parent / ".paperflow-backups"
+            versions.mkdir(exist_ok=True)
+            shutil.copy2(path, versions / f"{path.stem[:48]}-{uuid4().hex}.bak")
+        staged.replace(path)
+    finally:
+        staged.unlink(missing_ok=True)
+
+
 def _save_reading_report_markdown(
     *,
     user_id: str,
@@ -2633,11 +2652,14 @@ def _save_reading_report_markdown(
         category="reading_reports",
     )
     obsidian_report = target_dir.name.startswith("Deep Reading - ")
-    report_path = target_dir / (
-        f"{_paper_title_file_stem(paper)}.md"
-        if obsidian_report
-        else f"{_paper_file_stem(paper)} - reading-report.md"
-    )
+    # Even a shared Obsidian folder can contain several profiles and papers
+    # with the same title. Keep the human-readable title at the front.
+    identity = paper.get("arxiv_id") or paper.get("doi") or paper.get("id") or paper.get("title")
+    key = hashlib.sha256(f"{user_id}\0{identity}".encode()).hexdigest()[:16]
+    stem = _paper_title_file_stem(paper) if obsidian_report else _paper_file_stem(paper)
+    stem = stem.encode("utf-8")[:200].decode("utf-8", errors="ignore")
+    suffix = "" if obsidian_report else " - reading-report"
+    report_path = target_dir / f"{stem} - {key}{suffix}.md"
     daily_note_path = _obsidian_daily_note_path(report_path, paper) if obsidian_report else None
     metadata = {
         "user_id": user_id,
@@ -2664,10 +2686,7 @@ def _save_reading_report_markdown(
         if value not in (None, "", [], {}):
             frontmatter.append(f"{key}: {json.dumps(value, ensure_ascii=False)}")
     frontmatter.extend(["---", ""])
-    report_path.write_text(
-        "\n".join(frontmatter) + report_content.strip() + "\n",
-        encoding="utf-8",
-    )
+    _publish_report(report_path, "\n".join(frontmatter) + report_content.strip() + "\n")
     daily_note_written = _sync_obsidian_daily_note(
         user_id=user_id,
         paper=paper,
@@ -5140,7 +5159,7 @@ if __name__ == "__main__":
 
     args = parser.parse_args()
 
-    push_info = get_push_papers(args.push_id) if args.push_id else get_latest_push(args.user_id)
+    push_info = get_push_papers(args.push_id, user_id=args.user_id) if args.push_id else get_latest_push(args.user_id)
     if not push_info or not push_info.get("papers"):
         source = f"push_id={args.push_id}" if args.push_id else f"user={args.user_id}"
         print(f"No pushed papers found for {source}. Run `paperflow daily` first.")

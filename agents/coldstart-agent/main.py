@@ -10,7 +10,6 @@ Bootstraps and incrementally updates a user's academic profile from:
 
 import copy
 import html
-import hashlib
 import importlib
 import ipaddress
 import json
@@ -35,8 +34,11 @@ except ImportError:
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-ROLE_META_PATH = PROJECT_ROOT / "data" / "roles.json"
 sys.path.insert(0, str(PROJECT_ROOT))
+
+from paperflow.roles import roles_path
+
+ROLE_META_PATH = roles_path()
 
 db_ops = importlib.import_module("skills.storage-helper.scripts.db_ops")
 create_profile = db_ops.create_profile
@@ -183,7 +185,7 @@ def ensure_profile_shape(profile: Optional[Dict[str, Any]], user_id: str) -> Dic
     normalized["topic_weights"] = _normalize_direction_weight_map(raw_topic_weights)
 
     if normalized["core_directions"] and normalized["core_directions"] != raw_core_directions:
-        normalized["interest_vector"] = generate_interest_vector(normalized["core_directions"])
+        refresh_interest_vector(normalized)
 
     return normalized
 
@@ -1674,27 +1676,14 @@ def _build_taste_profile_from_methodology(methodology_preferences: Dict[str, Any
 
 
 def generate_interest_vector(core_directions: Dict[str, float]) -> List[float]:
-    """Generate a deterministic pseudo-vector from the detected directions."""
-    try:
-        target_dim = max(1, int(str(os.environ.get("EMBEDDING_DIMENSIONS", "768")).strip()))
-    except ValueError:
-        target_dim = 768
+    """Embed interests with the same service used for candidate papers."""
+    service = importlib.import_module("skills.embedding.scripts.embed").get_embedding_service()
+    return service.embed_interests(core_directions)
 
-    direction_str = "_".join(sorted(core_directions.keys()))
-    hash_bytes = hashlib.sha256(direction_str.encode()).digest()
-    vector = []
 
-    for index in range(target_dim):
-        byte_index = index % 32
-        sign = 1 if (hash_bytes[byte_index] & (1 << (index % 8))) else -1
-        value = sign * ((hash_bytes[byte_index] >> (index % 8)) & 1)
-        vector.append(float(value))
-
-    norm = sum(value * value for value in vector) ** 0.5
-    if norm > 0:
-        vector = [value / norm for value in vector]
-
-    return vector
+def refresh_interest_vector(profile: Dict[str, Any]) -> None:
+    service = importlib.import_module("skills.embedding.scripts.embed").get_embedding_service()
+    service.refresh_interest_vector(profile)
 
 
 def format_profile_card(profile: Dict[str, Any], user_id: str = "user_001") -> str:
@@ -1875,7 +1864,7 @@ def cold_start(
             print(f"  Failed to parse research homepage: {exc}")
 
     if profile.get("core_directions"):
-        profile["interest_vector"] = generate_interest_vector(profile["core_directions"])
+        refresh_interest_vector(profile)
 
     profile["updated_at"] = datetime.now().isoformat()
 

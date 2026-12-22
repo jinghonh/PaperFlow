@@ -152,6 +152,15 @@ better suited to stable local workstations than quick demos. Models from the
 Qwen and BAAI families are loaded with `trust_remote_code=True` so custom model
 classes work.
 
+## Recommendation vectors
+
+The daily pipeline embeds profile topics and papers with the configured
+embedding service. With a hosted provider, the topic text is sent to that
+provider along with requests for paper embeddings. When the model or vector
+dimension changes, the next daily run rebuilds the interest vector from the
+profile topics. Selections from other models still supply topic feedback.
+`PAPERFLOW_EMBED_DIMENSIONS` takes precedence over the older `EMBEDDING_DIMENSIONS`.
+
 ## Vector resizing
 
 If a backend returns a vector whose length differs from

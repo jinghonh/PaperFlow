@@ -72,11 +72,7 @@ feishu_reporter = importlib.import_module("deployments.feishu.feishu-reporter.sc
 send_text = feishu_reporter.send_text
 
 
-ROLE_META_PATH = os.path.join(
-    os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
-    "data",
-    "roles.json",
-)
+ROLE_META_PATH = importlib.import_module("paperflow.roles").roles_path()
 
 
 DIRECTION_TRANSLATIONS = {
@@ -153,7 +149,7 @@ def get_current_user_id() -> str:
         用户 ID，如果 roles.json 不存在则返回 open_id
     """
     import json
-    roles_path = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "data", "roles.json")
+    roles_path = ROLE_META_PATH
     try:
         with open(roles_path, 'r', encoding='utf-8') as f:
             roles_data = json.load(f)
@@ -1647,11 +1643,7 @@ class MasterCoordinator:
 
             updated_profile["core_directions"] = core_directions
             updated_profile["topic_weights"] = topic_weights
-            updated_profile["interest_vector"] = (
-                importlib.import_module("agents.coldstart-agent.main").generate_interest_vector(core_directions)
-                if core_directions
-                else []
-            )
+            importlib.import_module("agents.coldstart-agent.main").refresh_interest_vector(updated_profile)
             updated_profile["updated_at"] = datetime.now().isoformat()
             update_profile(self.user_id, updated_profile)
             self.profile = updated_profile
@@ -1729,19 +1721,10 @@ class MasterCoordinator:
         # 从数据库获取最近的推送记录
         push_info = get_latest_push(self.user_id)
 
-        if not push_info:
-            # 如果没有推送记录，使用测试数据
-            print("Warning: No recent push found, using test data")
-            test_papers = [
-                {"id": i+1, "arxiv_id": f"2401.{i:03d}", "title": f"Paper {i+1}"}
-                for i in range(20)
-            ]
-            papers = test_papers
-            push_id = f"test_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
-        else:
-            print(f"Using papers from push: {push_info['push_id']}")
-            papers = push_info['papers']
-            push_id = push_info['push_id']
+        if not push_info or not push_info.get("papers"):
+            return {"success": False, "status": "error", "message": "暂无可反馈的推送，请先获取推荐。"}
+        papers = push_info["papers"]
+        push_id = push_info["push_id"]
 
         try:
             feedback_agent = importlib.import_module("agents.feedback-agent.main")
@@ -2403,11 +2386,7 @@ class MasterCoordinator:
                     drift_state["suppressed_topics"] = []
 
                 updated_profile["drift_state"] = drift_state
-                updated_profile["interest_vector"] = (
-                    importlib.import_module("agents.coldstart-agent.main").generate_interest_vector(core_directions)
-                    if core_directions
-                    else []
-                )
+                importlib.import_module("agents.coldstart-agent.main").refresh_interest_vector(updated_profile)
                 updated_profile["updated_at"] = datetime.now().isoformat()
                 update_profile(self.user_id, updated_profile)
                 self.profile = updated_profile

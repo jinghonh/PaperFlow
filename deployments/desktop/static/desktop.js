@@ -3385,6 +3385,13 @@
       if (pollToken !== state.readingPollToken) return;
       const task = data.task;
       if (!task) return;
+      for (const [key, id] of state.paperReports) {
+        const index = task.progress_ids?.indexOf(id) ?? -1;
+        if (index < 0) continue;
+        const finalId = task.created_docs?.[index]?.report_id;
+        if (finalId && finalId !== id) state.paperReports.set(key, finalId);
+        else if (task.status === "failed" || task.status === "completed") state.paperReports.delete(key);
+      }
       await refreshReports({
         keepSelection: true,
         activeReportId: state.currentReport?.report_id || activeReportId

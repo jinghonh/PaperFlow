@@ -42,6 +42,7 @@ def test_load_provider_config_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
         "DASHSCOPE_LLM_MODEL",
         "HF_LLM_MODEL",
         "EMBEDDING_PROVIDER",
+        "EMBEDDING_DIMENSIONS",
         "EMBEDDING_MODEL",
     ]:
         monkeypatch.delenv(var, raising=False)
