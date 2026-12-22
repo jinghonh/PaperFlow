@@ -31,9 +31,17 @@ jobs:
 
       - uses: actions/configure-pages@v5
 
+      - name: Assemble offline preview
+        run: |
+          static=deployments/desktop/static
+          mkdir -p "_site/$static/assets"
+          cp index.html _site/
+          cp "$static"/{index.html,favicon.svg,desktop.css,journal.css,desktop.js} "_site/$static/"
+          cp "$static"/assets/{components.js,components.css,components-licenses.txt,*.woff2,*-OFL.txt,ridge.webp} "_site/$static/assets/"
+
       - uses: actions/upload-pages-artifact@v3
         with:
-          path: "."
+          path: "_site"
 
       - id: deployment
         uses: actions/deploy-pages@v4

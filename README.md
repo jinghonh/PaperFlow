@@ -30,7 +30,7 @@ and adapt tomorrow's recommendations.
 [한국어](https://github.com/OpenRaiser/PaperFlow/blob/main/assets/README/README_KO.md)
 
 [Quick Start](#quick-start) | [Desktop Preview](#desktop-preview) | [Local GUI](#local-gui) |
-[GUI Preview](https://openraiser.github.io/PaperFlow/deployments/desktop/static/index.html?demo=1) |
+[GUI Preview](https://jinghonh.github.io/PaperFlow/deployments/desktop/static/index.html?demo=1) |
 [CLI Usage](#cli-usage) |
 [Feedback Loop](https://github.com/OpenRaiser/PaperFlow/blob/main/docs/feedback-loop.md) |
 [Feishu/Lark Bot](#feishu--lark-bot) |
@@ -335,7 +335,7 @@ paperflow gui
 
 To preview the interface without installing PaperFlow, open the GitHub Pages
 mock-data preview:
-[PaperFlow GUI Preview](https://openraiser.github.io/PaperFlow/deployments/desktop/static/index.html?demo=1).
+[PaperFlow GUI Preview](https://jinghonh.github.io/PaperFlow/deployments/desktop/static/index.html?demo=1).
 
 The GUI uses the same local SQLite database as the CLI. It is designed for the
 real daily workflow, not a standalone mock:
@@ -617,7 +617,7 @@ follow-ups are:
 - [docs/configuration.md](https://github.com/OpenRaiser/PaperFlow/blob/main/docs/configuration.md) for environment variables and paths
 - [docs/feedback-loop.md](https://github.com/OpenRaiser/PaperFlow/blob/main/docs/feedback-loop.md) for CLI / GUI / Feishu profile learning
 - [deployments/desktop/README.md](https://github.com/OpenRaiser/PaperFlow/blob/main/deployments/desktop/README.md) for local GUI behavior
-- [PaperFlow GUI Preview](https://openraiser.github.io/PaperFlow/deployments/desktop/static/index.html?demo=1) for a no-install UI preview
+- [PaperFlow GUI Preview](https://jinghonh.github.io/PaperFlow/deployments/desktop/static/index.html?demo=1) for a no-install UI preview
 - [docs/feishu-doc-export.md](https://github.com/OpenRaiser/PaperFlow/blob/main/docs/feishu-doc-export.md) for Feishu document export
 - [docs/feishu-webhook-setup.md](https://github.com/OpenRaiser/PaperFlow/blob/main/docs/feishu-webhook-setup.md) for webhook + ngrok bot deployment
 
