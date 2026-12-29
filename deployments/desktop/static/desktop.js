@@ -44,6 +44,7 @@
     highlightedReports: new Set(),
     reportContextMenu: null,
     readingPollToken: 0,
+    readingTask: null,
     wikiNodes: [],
     wikiGraph: null,
     wikiMap: null,
@@ -463,7 +464,7 @@
         openReviewPlaceholder: "可选：公开页面无需填写",
         tokenPlaceholder: "可选：本地保存",
         cookiePlaceholder: "例如 C:\\paperflow\\cookies\\neurips.txt",
-        sourceAuthNote: "需要登录的会议源不要混在普通下拉框里；优先使用公开页面、API Key、RSS 或本地 cookie/token 文件路径，凭据只写入本机 .env。",
+        sourceAuthNote: "公开源无需登录。选择本地授权后才需要填写凭据，凭据保存在本机。",
         addUrl: "添加 URL",
         profile: "研究画像",
         profileSync: "选择用户后自动加载画像",
@@ -934,7 +935,7 @@
         openReviewPlaceholder: "Optional: public pages need no username",
         tokenPlaceholder: "Optional: saved locally",
         cookiePlaceholder: "e.g. C:\\paperflow\\cookies\\neurips.txt",
-        sourceAuthNote: "Do not mix login-only conference sources into the plain dropdown. Prefer public pages, API keys, RSS, or local cookie/token file paths; credentials are written only to local .env.",
+        sourceAuthNote: "Public sources need no login. Credentials for authorized access are stored on the server.",
         addUrl: "Add URL",
         profile: "Research Profile",
         profileSync: "Profile loads after user selection",
@@ -1267,6 +1268,7 @@
     }
   };
 
+  let preferences;
   const $ = (id) => document.getElementById(id);
 
   function ui() {
@@ -1418,7 +1420,6 @@
     setText("#toggleImport span:last-child", zh ? "新建精读" : "New report");
     setAllText(".chat-switch button span:last-child", zh ? ["历史", "对话", "引用与范围"] : ["History", "Chat", "Sources"]);
     setAttr(".chat-switch", "aria-label", text.nav.chat);
-    setAllText(".mobile-save", [text.settings.save, text.settings.save]);
     setText("#finishSources", zh ? "完成" : "Done");
     setText("#backToList span:last-child", text.reports.listTitle);
     setText("#triageEmpty", zh ? "本批已全部处理。关闭「只看未处理」可复查选择。" : "All done. Turn off Untriaged only to review your choices.");
@@ -1438,6 +1439,8 @@
     const reportCurrentLabel = document.querySelector("#reportsCurrentOnly")?.parentElement;
     if (reportCurrentLabel) reportCurrentLabel.lastChild.textContent = ` ${text.reports.currentOnly}`;
     setText("#reportTodayBtn", text.reports.today);
+    renderReportQuality(state.currentReport);
+    if (state.readingTask) renderReadingProgress(state.readingTask);
     if ($("reportSources")?.classList.contains("empty") || $("reportSources")?.textContent === i18n.zh.reports.sourcesEmpty || $("reportSources")?.textContent === i18n.en.reports.sourcesEmpty) $("reportSources").textContent = text.reports.sourcesEmpty;
     if ($("reportsList")?.classList.contains("empty")) $("reportsList").textContent = text.reports.listEmpty;
     if (!state.currentReport) {
@@ -1490,14 +1493,9 @@
     setAllText(".source-pane > h2", [text.chat.references, text.chat.scope]);
     setLabelTexts(".source-pane .radio-card", [text.chat.all, text.chat.recent, text.chat.profile]);
 
-    setText(".settings-model .setting-card-head h2", text.settings.model);
-    if ($("envSettingsForm")?.classList.contains("empty")) $("envSettingsForm").textContent = text.settings.envEmpty;
-    setLabelTexts(".settings-model .setting-inline-grid label", [text.settings.concurrency, text.settings.fallbackModel]);
     setText("#testLlmBtn", text.settings.testLlm);
     setText("#testEmbedBtn", text.settings.testEmbedding);
     setText("#saveSettingsBtn", text.settings.save);
-    if ($("providerTestOutput")?.classList.contains("empty")) $("providerTestOutput").textContent = text.settings.providerTestEmpty;
-    setText(".settings-source .setting-card-head h2", text.settings.source);
     const arxivHint = document.querySelector("#settingEnableArxiv")?.closest("label")?.querySelector("em");
     if (arxivHint) arxivHint.textContent = text.settings.arxivPublic;
     setText("#semanticScholarAuthStatus", text.settings.semanticOptional);
@@ -1506,7 +1504,7 @@
     const customRssHint = document.querySelector("#settingEnableCustomRss")?.closest("label")?.querySelector("em");
     if (customRss) customRss.textContent = text.settings.customRss;
     if (customRssHint) customRssHint.textContent = text.settings.customRssHint;
-    setAllText(".source-setting-row > span", [text.settings.arxivCategories, text.settings.conferenceSources]);
+    setText("#defaultCategories > span", text.settings.arxivCategories);
     if ($("settingConferenceList")?.classList.contains("empty")) $("settingConferenceList").textContent = text.settings.loadingConferenceSources;
     setText(".source-auth-head strong", text.settings.accessMode);
     setText("#conferenceAuthStatus", text.settings.publicFirst);
@@ -1524,7 +1522,6 @@
       renderConferenceSettings(sourcePrefs);
       updateSourceAuthStatus(sourcePrefs, envMap(state.settings));
     }
-    setText(".settings-profile .setting-card-head h2", text.settings.profile);
     setText("#profileSyncStatus", text.settings.profileSync);
     setAttr("#profileUserId", "placeholder", text.settings.userPlaceholder);
     setAttr("#homepageUrl", "placeholder", text.settings.homepagePlaceholder);
@@ -1532,52 +1529,15 @@
     const resetProfileLabel = document.querySelector("#resetProfile")?.parentElement;
     if (resetProfileLabel) resetProfileLabel.lastChild.textContent = ` ${text.settings.resetProfile}`;
     setText("#saveProfileBtn", text.settings.saveProfile);
-    setText(".settings-report .setting-card-head h2", text.settings.reportWiki);
-    setAllText(".preference-tabs button", [text.settings.standard, text.settings.deep, text.settings.brief]);
-    setLabelTexts(".preference-grid .checkline", [
-      text.settings.directFeishu,
-      text.settings.batchFeishu,
-      text.settings.pdfFeishu,
-      text.settings.wikiAuto,
-      text.settings.notesGitReview
-    ]);
-    setText(".settings-storage .setting-card-head h2", text.settings.storage);
+    setText("#reviewNotesLabel", text.settings.notesGitReview);
     setAllText(".storage-counters span", [text.settings.papers, text.settings.queue, "Wiki", text.settings.cache]);
     if ($("settingsList")?.classList.contains("empty")) $("settingsList").textContent = text.settings.storageEmpty;
     setText("#saveStorageSettingsBtn", text.settings.save);
     setText("#exportMarkdownBtn", text.settings.exportMarkdown);
     setText("#exportZipBtn", text.settings.exportZip);
-    setText(".settings-advanced .setting-card-head h2", text.settings.advanced);
-    setLabelTexts(".settings-advanced .advanced-row", [text.settings.dailyLimit, text.settings.relevance, "HTTP Proxy"]);
     setText("#saveAdvancedSettingsBtn", text.settings.save);
-
     localizeDecisionSettings();
-    const index = document.querySelector(".settings-index");
-    index.setAttribute("aria-label", text.nav.settings);
-    const cards = Array.from(document.querySelectorAll(".setting-card"));
-    function selectSetting(card) {
-      cards.forEach((item, i) => {
-        item.classList.toggle("current", item === card);
-        if (singlePane.matches) index.children[i].setAttribute("aria-pressed", String(item === card));
-        else index.children[i].removeAttribute("aria-pressed");
-      });
-    }
-    index.replaceChildren(...cards.map((card, i) => {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.textContent = card.querySelector("h2").textContent;
-      button.onclick = () => {
-        const previous = cards.findIndex(item => item.classList.contains("current"));
-        selectSetting(card);
-        if (singlePane.matches) {
-          slide(card, i < previous ? -1 : 1);
-        } else {
-          card.scrollIntoView({ block: "start" });
-        }
-      };
-      return button;
-    }));
-    selectSetting(cards.find(item => item.classList.contains("current")) || cards[0]);
+    preferences.localize();
     updatePageTitle();
     syncDateControls();
     updateSelectionSummary();
@@ -2142,9 +2102,8 @@
       return { ok: true, node: { node_id: body.node_id, title: body.title, body: body.body, node_type: "topic" } };
     }
     if (route === "/api/settings") {
-      if ((options.method || "GET").toUpperCase() === "POST") {
-        return demoApi("/api/settings");
-      }
+      if (method === "POST") return preferences.demoSave(body.values);
+      if (state.settings) return state.settings;
       return {
         ok: true,
         paths: {
@@ -2166,6 +2125,15 @@
           PAPERFLOW_MAX_CONCURRENCY: { value: "5", masked: false }
         }
       };
+    }
+    if (route === "/api/provider-models") {
+      const samples = {
+        openai: ["gpt-4o", "gpt-4o-mini", "gpt-4.1", "gpt-4.1-mini", "gpt-4.1-nano",
+          "o3-mini", "text-embedding-3-small", "text-embedding-3-large", "text-embedding-ada-002"],
+        anthropic: ["claude-haiku-4-5-20251001", "claude-sonnet-4-5"],
+        ollama: ["qwen2.5:7b-instruct", "llama3.2", "nomic-embed-text"]
+      };
+      return {ok: true, models: samples[body.provider] || []};
     }
     if (route === "/api/provider-test") {
       return { ok: true, kind: body.kind || "llm", provider: "demo", message: responseLanguage() === "en" ? "Connection test passed (demo mode)" : "连接测试通过（demo 模式）" };
@@ -2210,6 +2178,7 @@
     if (!$(name)?.classList.contains("view")) return;
     if (state.currentView === "papers") feedPosition = name === "papers" ? 0 : window.scrollY;
     const previousTab = document.querySelector(".rail-item.active");
+    if (name !== "settings" && $("settingsPanel").open) preferences.close(true);
     document.body.dataset.page = name;
     state.currentView = name;
     $("profileToggle").setAttribute("aria-expanded", "false");
@@ -2328,12 +2297,6 @@
     return Array.from($(id).querySelectorAll("input:checked")).map((input) => input.value);
   }
 
-  function selectedSettingTagValues(id) {
-    return Array.from($(id)?.querySelectorAll("span") || [])
-      .map((item) => item.textContent.trim())
-      .filter((value) => value && ![i18n.zh.common.notConfigured, i18n.en.common.notConfigured, i18n.zh.settings.placeholderMissing, i18n.en.settings.placeholderMissing].includes(value));
-  }
-
   function syncChoiceListFromSettings(id, values, enabled = true, options = {}) {
     const target = $(id);
     if (!target) return;
@@ -2353,36 +2316,27 @@
   }
 
   function syncDailySourceControls(sourcePrefs = {}) {
-    syncChoiceListFromSettings(
-      "arxivCategories",
-      [],
-      sourcePrefs.enable_arxiv !== false,
-      { defaultChecked: "all", useConfigured: false }
-    );
-    syncChoiceListFromSettings(
-      "conferenceSources",
-      [],
-      sourcePrefs.enable_openreview !== false,
-      { defaultChecked: "none", useConfigured: false }
-    );
-    syncChoiceListFromSettings(
-      "journalSources",
-      [],
-      true,
-      { defaultChecked: "none", useConfigured: false }
-    );
+    const env = envMap(state.settings);
+    const categories = env.PAPERFLOW_DEFAULT_ARXIV_CATEGORIES?.present;
+    const conferences = env.PAPERFLOW_DEFAULT_CONFERENCES?.present;
+    syncChoiceListFromSettings("arxivCategories", sourcePrefs.arxiv_categories,
+      sourcePrefs.enable_arxiv !== false, { defaultChecked: categories ? "none" : "all", useConfigured: Boolean(categories) });
+    syncChoiceListFromSettings("conferenceSources", sourcePrefs.conferences,
+      sourcePrefs.enable_openreview !== false, { defaultChecked: "none", useConfigured: Boolean(conferences) });
+    syncChoiceListFromSettings("journalSources", sourcePrefs.journals, true,
+      { defaultChecked: "none", useConfigured: Boolean(env.PAPERFLOW_DEFAULT_JOURNALS?.present) });
   }
 
   function configuredDailyLimit() {
-    const value = Number($("dailyLimitInput")?.value || state.settings?.advanced?.daily_limit || 30);
+    const value = Number(state.settings?.advanced?.daily_limit ?? 30);
     if (!Number.isFinite(value)) return 30;
     return Math.max(1, Math.min(1000, Math.round(value)));
   }
 
   function collectDailyOptions() {
     const sourcePrefs = state.settings?.source_preferences || {};
-    const arxivEnabled = $("settingEnableArxiv") ? $("settingEnableArxiv").checked : sourcePrefs.enable_arxiv !== false;
-    const openReviewEnabled = $("settingEnableOpenReview") ? $("settingEnableOpenReview").checked : sourcePrefs.enable_openreview !== false;
+    const arxivEnabled = sourcePrefs.enable_arxiv !== false;
+    const openReviewEnabled = sourcePrefs.enable_openreview !== false;
     const arxivCategories = arxivEnabled ? selectedSourceValues("arxivCategories") : [];
     const conferences = openReviewEnabled ? selectedSourceValues("conferenceSources") : [];
     return {
@@ -2401,7 +2355,7 @@
       const data = await api("/api/provider-test", {
         method: "POST",
         timeoutMs: API_TIMEOUT_LONG_MS,
-        body: JSON.stringify({ kind: "llm" })
+        body: JSON.stringify({ kind: "llm", response_language: responseLanguage() })
       });
       const provider = String(data.provider || "").toLowerCase();
       const model = data.model || ui().papers.llmUnknownModel;
@@ -3046,7 +3000,7 @@
       };
     }
 
-    const title = generateReports
+    const title = data.reports?.task ? readingText("已加入后台精读队列", "Reading queued") : generateReports
       ? reportCount
         ? ui().papers.submittedWithReports(reportCount)
         : ui().papers.submittedNoReport
@@ -3092,6 +3046,10 @@
 
   async function submitFeedback(generateReports) {
     if (state.submitting || state.submitted || state.pushUser !== currentUser()) return;
+    if (generateReports && state.readingTask) {
+      showFeedbackToast("warning", readingText("请等待当前精读完成", "Wait for the active report to finish."));
+      return;
+    }
     if (!state.push?.push_id) {
       showPaperFeedback("error", ui().papers.submitUnavailableTitle, ui().papers.submitUnavailableDetail);
       throw new Error(ui().papers.loadPushFirst);
@@ -3130,7 +3088,7 @@
           skipped_numbers: Array.from(state.skipped),
           later_numbers: Array.from(state.later),
           generate_reports: generateReports,
-          write_feishu: $("writeFeishuReports")?.checked || false,
+          write_feishu: Boolean(state.settings?.report_preferences?.write_feishu),
           response_language: responseLanguage()
         })
       });
@@ -3149,12 +3107,8 @@
       if (generateReports) {
         const docs = data.reports?.created_docs || [];
         if (docs[0]?.report_id) {
+          if (data.reports?.task?.task_id) trackReading(data.reports.task);
           await openReport(docs[0].report_id);
-          if (data.reports?.task?.task_id) {
-            pollReadingTask(data.reports.task.task_id, docs[0].report_id).catch((error) => {
-              showFeedbackToast("warning", "精读进度刷新失败", error.message || String(error));
-            });
-          }
         } else {
           setView("reports");
         }
@@ -3286,7 +3240,10 @@
   }
 
   function reportAnnotationKey(reportId) {
-    return `paperflow.report.annotations.${reportId || ""}`;
+    // Old reports keep their existing annotations; regenerated bodies get a fresh key.
+    const report = state.currentReport?.report_id === reportId ? state.currentReport : state.reports.find(r => r.report_id === reportId);
+    const version = report?.report_revision;
+    return `paperflow.report.annotations.${reportId || ""}${version ? "." + version : ""}`;
   }
 
   function loadReportCardHighlights() {
@@ -3517,7 +3474,7 @@
     target.innerHTML = reports.map((report) => `
       <button class="report-row ${report.report_id === activeId ? "active" : ""} ${state.highlightedReports.has(report.report_id) ? "highlighted" : ""}" data-report-id="${escapeHtml(report.report_id)}" type="button">
         <h3>${escapeHtml(report.title || ui().reports.defaultTitle)}</h3>
-        <p>${escapeHtml(report.saved_at || "")} · ${escapeHtml(report.status || ui().reports.completed)}</p>
+        <p>${escapeHtml(report.saved_at || "")} · <span class="report-kind" data-quality="${escapeHtml(report.generation_status || "")}">${escapeHtml(qualityLabel(report.generation_status) || report.status || ui().reports.completed)}</span></p>
         <p>${escapeHtml(report.snippet || report.report_path || "")}</p>
       </button>
     `).join("");
@@ -3525,6 +3482,7 @@
 
   function clearReportViewer() {
     state.currentReport = null;
+    renderReportQuality(null);
     $("reportViewerTitle").textContent = ui().reports.defaultTitle;
     $("reportViewerMeta").textContent = "";
     $("reportViewerBody").className = "markdown-body";
@@ -3551,32 +3509,158 @@
     else clearReportViewer();
   }
 
-  async function pollReadingTask(taskId, activeReportId = "") {
-    if (!taskId) return;
-    const pollToken = ++state.readingPollToken;
-    while (pollToken === state.readingPollToken) {
-      await new Promise((resolve) => window.setTimeout(resolve, 2500));
-      const data = await api(`/api/read/status?task_id=${encodeURIComponent(taskId)}`);
-      if (pollToken !== state.readingPollToken) return;
-      const task = data.task;
-      if (!task) return;
-      for (const [key, id] of state.paperReports) {
-        const index = task.progress_ids?.indexOf(id) ?? -1;
-        if (index < 0) continue;
-        const finalId = task.created_docs?.[index]?.report_id;
-        if (finalId && finalId !== id) state.paperReports.set(key, finalId);
-        else if (task.status === "failed" || task.status === "completed") state.paperReports.delete(key);
-      }
-      await refreshReports({
-        keepSelection: true,
-        activeReportId: state.currentReport?.report_id || activeReportId
-      });
-      if (task.status === "completed" || task.status === "failed") {
-        const detail = `${task.completed_count || 0}/${task.total_count || 0}`;
-        showFeedbackToast(task.status === "failed" ? "warning" : "success", task.status === "failed" ? "精读任务结束但有错误" : "精读任务完成", detail);
-        return;
-      }
+  const readingText = (zh, en) => state.locale === "en" ? en : zh;
+  const readingTaskKey = user => "paperflow.reading.task." + user;
+
+  function qualityLabel(status) {
+    return {
+      ai: readingText("AI 精读", "AI report"),
+      fallback: readingText("备用模型精读", "Fallback model"),
+      template: readingText("模板报告", "Template report"),
+      pending: readingText("生成中", "In progress")
+    }[status] || "";
+  }
+
+  function renderReportQuality(report) {
+    const type = report?.generation_status;
+    $("reportQuality").hidden = !report || type === "pending" || (!report.can_regenerate && !qualityLabel(type));
+    if ($("reportQuality").hidden) return;
+    $("reportQuality").dataset.quality = type;
+    $("reportBadge").textContent = qualityLabel(type);
+    $("reportBadge").hidden = !qualityLabel(type);
+    $("reportExplanation").textContent = type === "template"
+      ? readingText("AI 未生成有效内容，当前为自动提取的模板。可以重新生成。", "AI generation failed. This is extracted content. You can retry.")
+      : type === "fallback"
+        ? readingText("主模型未返回有效结果，已使用 ", "Primary model unavailable. Used ") + report.generation_model
+        : report.generation_model || "";
+    $("regenerateReport").hidden = !report.can_regenerate || report.user_id !== currentUser();
+    $("regenerateReport").querySelector("span").textContent = readingText("重新生成", "Regenerate");
+  }
+
+  function renderReadingProgress(task) {
+    const box = $("readingProgress");
+    state.readingTask = task;
+    box.hidden = !task;
+    $("importPanel").inert = !!task;
+    $("regenerateReport").disabled = !!task;
+    if (!task) return;
+    const t = readingText;
+    const steps = [
+      ["queued", t("排队中", "Queued")], ["fetching", t("准备论文", "Preparing")],
+      ["parsing", t("解析 PDF", "Parsing PDF")], ["evidence", t("检索证据", "Retrieving evidence")],
+      ["generating", t("AI 精读", "Generating")], ["saving", t("保存报告", "Saving")],
+      ["archiving", t("更新归档", "Archiving")], ["saved", t("已保存", "Saved")]
+    ];
+    const phases = task.phases || [task.progress_phase];
+    const index = Math.max(0, Math.min(...phases.map(phase => steps.findIndex(([key]) => key === phase))));
+    const count = task.total_count > 1 ? ` · ${phases.filter(v => v === "saved").length}/${task.total_count}` : "";
+    const label = task.kind === "regenerate" ? t("重新生成", "Regenerating") : t("精读进度", "Reading progress");
+    const title = task.created_docs?.[0]?.paper?.title || task.created_docs?.[0]?.title || "";
+    box.innerHTML = `<div class="reading-phase"><strong>${label} · ${steps[index][1]}${count}</strong>
+      <small>${t("可离开此页，返回后自动更新", "You can leave this page and return later")}</small></div>
+      <div class="reading-track" aria-hidden="true">${steps.map((_,i) => `<span class="${i < index ? "done" : i === index ? "current" : ""}"></span>`).join("")}</div>
+      <div class="reading-source">${escapeHtml(title)}</div>`;
+  }
+
+  function trackReading(task) {
+    const owner = currentUser();
+    if (task.user_id !== owner) return;
+    try { localStorage.setItem(readingTaskKey(owner), task.task_id); } catch { /* server also tracks active jobs */ }
+    renderReadingProgress(task);
+    pollReadingTask(task.task_id, state.currentReport?.report_id || "").catch(error => {
+      if (owner !== currentUser()) return;
+      renderReadingProgress(null);
+      showFeedbackToast("warning", readingText("精读进度刷新失败，请刷新页面", "Reload to check reading progress"),error.message);
+    });
+  }
+
+  async function resumeReadingTask() {
+    if (DEMO_MODE || state.readingTask) return;
+    const owner = currentUser();
+    let id = "";
+    try { id = localStorage.getItem(readingTaskKey(owner)) || ""; } catch { /* storage disabled */ }
+    const data = await api(`/api/read/status?task_id=${encodeURIComponent(id)}&user_id=${encodeURIComponent(owner)}`);
+    if (owner !== currentUser() || state.readingTask) return;
+    if (data.task) trackReading(data.task);
+    else if (id) {
+      try { localStorage.removeItem(readingTaskKey(owner)); } catch { /* storage disabled */ }
+      showFeedbackToast("warning", readingText("后台任务已过期，请查看报告列表", "Task expired. Check the report list."));
     }
+  }
+
+  async function pollReadingTask(taskId, activeReportId = "") {
+    const pollToken = ++state.readingPollToken;
+    const owner = currentUser();
+    let failures = 0;
+    while (pollToken === state.readingPollToken && owner === currentUser()) {
+      await new Promise(resolve => setTimeout(resolve, 2000));
+      let task;
+      try {
+        const data = await api(`/api/read/status?task_id=${encodeURIComponent(taskId)}&user_id=${encodeURIComponent(owner)}`, {timeoutMs:15000});
+        task = data.task;
+        failures = 0;
+      } catch (error) {
+        if (++failures <= 3) continue;
+        throw error;
+      }
+      if (pollToken !== state.readingPollToken || owner !== currentUser()) return;
+      if (task && !["completed","failed"].includes(task.status)) {
+        renderReadingProgress(task);
+        continue;
+      }
+      renderReadingProgress(null);
+      try { localStorage.removeItem(readingTaskKey(owner)); } catch { /* storage disabled */ }
+      if (!task) throw new Error(readingText("未找到精读任务", "Reading task unavailable"));
+      for (const [key, id] of state.paperReports) {
+        const i = task.progress_ids.indexOf(id);
+        if (i < 0) continue;
+        const doc = task.created_docs[i];
+        if (doc?.report_id && doc.report_id !== id && doc.generation_status !== "template") {
+          state.paperReports.set(key, doc.report_id);
+        } else state.paperReports.delete(key);
+      }
+      const t = readingText;
+      const failed = task.status === "failed";
+      const warning = failed || task.failed_count || task.template_count || task.fallback_count || task.feishu_warning;
+      const title = failed ? (task.original_id ? t("重新生成失败，原报告已保留", "Regeneration failed. Previous report kept.") : t("精读失败", "Reading failed"))
+        : task.failed_count ? t("部分精读失败", "Some reports failed")
+        : task.template_count ? t("AI 精读未完成，已生成模板报告", "AI unavailable. Template report saved.")
+        : task.fallback_count ? t("已使用备用模型精读", "Report generated with fallback model")
+        : t("AI 精读完成", "AI report ready");
+      const doc = task.completed_docs?.[0];
+      const detail = [`${task.completed_count}/${task.total_count}`, doc?.generation_model,
+        task.template_count ? t(`${task.template_count} 篇模板`, `${task.template_count} template(s)`) : "",
+        task.errors?.[0], task.feishu_warning].filter(Boolean).join(" · ");
+      if (["arxiv","pdf"].includes(task.kind)) {
+        setDirectReadStatus(task.kind, failed ? "error" : warning ? "warning" : "success", title, detail);
+      } else if (task.kind === "reading_reports") {
+        showPaperFeedback(failed ? "error" : warning ? "warning" : "success", title, detail);
+      }
+      showFeedbackToast(failed ? "error" : warning ? "warning" : "success", title, detail);
+      const current = state.currentReport?.report_id;
+      const following = !current || current === activeReportId || task.progress_ids.includes(current) || current === task.original_id;
+      if (state.currentView === "reports") {
+        if (following && doc?.report_id) await openReport(doc.report_id);
+        else await refreshReports({keepSelection: true});
+      } else if (state.currentView === "wiki") await loadWiki();
+      if (doc) refreshWikiStats();
+      return;
+    }
+  }
+
+  async function regenerateReport() {
+    const report = state.currentReport;
+    if (!report?.can_regenerate || state.readingTask || report.user_id !== currentUser()) return;
+    const prompt = readingText(
+      "将重新调用模型，成功后替换当前报告并保留旧文件备份。原有标注不会应用到新版。继续吗？",
+      "Generate again? The new version replaces the report on success. A backup is kept. Existing annotations do not carry over."
+    );
+    if (!confirm(prompt)) return;
+    const result = await api("/api/read/regenerate", {method:"POST",body:JSON.stringify({
+      user_id:currentUser(),report_id:report.report_id,write_feishu:false,response_language:responseLanguage()
+    })});
+    trackReading(result.task);
+    $("readingProgress").scrollIntoView({block:"nearest"});
   }
 
   function setReportLinks(report) {
@@ -3602,12 +3686,16 @@
       return;
     }
     state.currentReport = report;
+    renderReportQuality(report);
     renderReportList(state.reports, report.report_id);
     $("reportViewerTitle").textContent = report.title || ui().reports.defaultTitle;
     $("reportViewerMeta").textContent = [report.user_id, report.saved_at, report.report_path].filter(Boolean).join(" · ");
     $("reportViewerBody").className = "markdown-body";
     const annotatedHtml = loadReportAnnotation(report.report_id);
-    $("reportViewerBody").innerHTML = annotatedHtml || renderMarkdown(report.markdown || "");
+    const inProgress = report.generation_status === "pending" && report.metadata?.report_status !== "failed";
+    $("reportViewerBody").innerHTML = inProgress
+      ? `<p>${readingText("报告生成完成后会在此自动显示。","The finished report will appear here.")}</p>`
+      : annotatedHtml || renderMarkdown(report.markdown || "");
     const heading = $("reportViewerBody").querySelector("h1:first-child");
     if (heading) heading.classList.toggle("repeated-title", heading.textContent.trim() === $("reportViewerTitle").textContent.trim());
     $("clearReportAnnotationsBtn").disabled = !annotatedHtml;
@@ -3620,7 +3708,7 @@
     const sourceLabel = isPdf ? ui().common.localPdf : ui().common.arxiv;
     const payload = {
       user_id: currentUser(),
-      write_feishu: isPdf ? Boolean($("directPdfWriteFeishu")?.checked) : Boolean($("directWriteFeishu")?.checked)
+      write_feishu: Boolean(state.settings?.report_preferences?.write_feishu)
     };
     let route = "/api/read/arxiv";
     if (!isPdf) {
@@ -3640,6 +3728,7 @@
       }
     }
     payload.response_language = responseLanguage();
+    payload.background = true;
     setDirectReadBusy(kind, true);
     setDirectReadStatus(
       kind,
@@ -3648,8 +3737,14 @@
       ui().reports.generatingDetail
     );
     try {
-      const data = await api(route, { method: "POST", body: JSON.stringify(payload) });
+      const data = await api(route, { method: "POST", timeoutMs: API_TIMEOUT_LONG_MS, body: JSON.stringify(payload) });
       const reports = data.reports || data;
+      if (reports.task?.task_id) {
+        directReadElements(kind).status.hidden = true;
+        trackReading(reports.task);
+        $("readingProgress").scrollIntoView({block:"nearest"});
+        return;
+      }
       const doc = reports?.created_docs?.[0];
       if (!doc?.report_id) {
         throw new Error(ui().reports.missingReportId);
@@ -5464,15 +5559,6 @@
 
   function setConferenceAccessMode(mode) {
     const normalized = ["public", "credential", "manual"].includes(mode) ? mode : "public";
-    ["settingEnableArxiv", "settingEnableOpenReview"].forEach((id) => {
-      $(id).addEventListener("change", () => syncDailySourceControls({
-        ...(state.settings?.source_preferences || {}),
-        enable_arxiv: $("settingEnableArxiv").checked,
-        enable_openreview: $("settingEnableOpenReview").checked,
-        arxiv_categories: selectedSettingTagValues("settingArxivCategories"),
-        conferences: selectedSettingConferences()
-      }));
-    });
     document.querySelectorAll('input[name="conferenceAccessMode"]').forEach((input) => {
       input.checked = input.value === normalized;
     });
@@ -5490,10 +5576,6 @@
     document.querySelectorAll(".source-auth-fields input").forEach((input) => {
       input.disabled = normalized !== "credential";
     });
-
-    if (normalized === "manual" && $("settingEnableCustomRss")) {
-      $("settingEnableCustomRss").checked = true;
-    }
 
     if ($("conferenceAuthStatus")) {
       $("conferenceAuthStatus").textContent = normalized === "credential"
@@ -5517,19 +5599,6 @@
     syncConferenceAccessUi(mode, hasConferenceAuth);
   }
 
-  function envRow(env, key, label, fallback = "", aliases = []) {
-    const info = envInfo(env, key, fallback, aliases);
-    const type = info.isSecret ? "password" : "text";
-    const value = info.isSecret && !info.value && info.present ? "***" : info.value;
-    const wide = info.key.includes("BASE_URL") ? " wide-env" : "";
-    return `
-      <div class="env-row${wide}">
-        <label for="env_${escapeHtml(info.key)}">${escapeHtml(label)}</label>
-        <input id="env_${escapeHtml(info.key)}" data-env-key="${escapeHtml(info.key)}" value="${escapeHtml(value)}" type="${type}" placeholder="${info.present ? "" : ui().settings.placeholderMissing}">
-      </div>
-    `;
-  }
-
   function boolValue(value) {
     return value === true || ["1", "true", "yes", "on"].includes(String(value).toLowerCase());
   }
@@ -5537,15 +5606,6 @@
   function splitListValue(value) {
     if (Array.isArray(value)) return value.map((item) => String(item).trim()).filter(Boolean);
     return String(value || "").split(/[,;\n]/).map((item) => item.trim()).filter(Boolean);
-  }
-
-  function renderSettingTags(id, values) {
-    const target = $(id);
-    if (!target) return;
-    const items = splitListValue(values);
-    target.innerHTML = items.length
-      ? items.map((item) => `<span>${escapeHtml(item)}</span>`).join("")
-      : `<span>${escapeHtml(ui().settings.placeholderMissing)}</span>`;
   }
 
   function selectedUserInfo(userId = currentUser()) {
@@ -5641,7 +5701,11 @@
       ? `<textarea id="${escapeHtml(id)}" rows="2"${placeholder}>${escapedValue}</textarea>`
       : `<input id="${escapeHtml(id)}" value="${escapedValue}"${placeholder}>`;
     const hintText = hint ? `<small>${escapeHtml(hint)}</small>` : "";
-    return `<label class="profile-info-item editable${variantClass}"><span>${escapeHtml(label)}</span>${control}${hintText}</label>`;
+    const preview = escapedValue || (state.locale === "en" ? "Add" : "添加");
+    return `<details class="profile-info-item editable${variantClass}">
+      <summary><span>${escapeHtml(label)}</span><small>${preview}</small></summary>
+      <label for="${id}" class="profile-edit-label">${escapeHtml(label)}</label>${control}${hintText}
+    </details>`;
   }
 
   function renderProfileInfoGrid(profile, raw, userInfo, details) {
@@ -5685,6 +5749,7 @@
     $("homepageUrl").value = firstText(raw.homepage_url, raw.homepage_profile?.url, raw.source_inputs?.homepage_url);
     $("pdfPaths").value = firstText(raw.pdf_paths, raw.source_pdfs, raw.source_inputs?.pdf_paths);
     renderProfileInfoGrid(profile, raw, userInfo, { userId, directions, topics });
+    preferences.updateSections();
     $("resetProfile").checked = false;
 
     const updatedAt = firstText(profile.updated_at, raw.updated_at, userInfo.updated_at);
@@ -5695,6 +5760,8 @@
   async function loadCurrentProfile() {
     const userId = currentUser();
     if (!userId) return;
+    state.currentProfile = null;
+    preferences.updateSections();
     const token = ++state.profileLoadToken;
     setProfileSyncStatus(ui().settings.profileFields.loading);
     const data = await api(`/api/profile?user_id=${encodeURIComponent(userId)}`);
@@ -5787,8 +5854,12 @@
     const sourceConferences = state.sourceOptions?.conferences || [];
     const fallback = Array.from(configured).map((name) => ({ id: name, label: name, enabled: true }));
     const conferences = (sourceConferences.length ? sourceConferences : fallback)
-      .filter((item) => conferenceOptionLabel(item))
-      .slice(0, 12);
+      .filter((item) => conferenceOptionLabel(item));
+    for (const id of configured) {
+      if (!conferences.some(item => (item.id || item.name || item.label) === id)) {
+        conferences.push({id, label: id, enabled: true});
+      }
+    }
 
     if (!conferences.length) {
       target.className = "conference-source-list empty";
@@ -5801,7 +5872,7 @@
       const id = item.id || item.name || item.label;
       const label = conferenceOptionLabel(item);
       const info = conferenceAccessInfo(item);
-      const checked = configured.size ? configured.has(id) || configured.has(label) : Boolean(item.enabled !== false);
+      const checked = configured.has(id) || configured.has(label);
       const disabled = item.enabled === false ? "disabled" : "";
       const timeline = [
         item.acceptance_timeline && ui().settings.announced(formatConferenceTimeline(item.acceptance_timeline)),
@@ -5842,7 +5913,7 @@
     const items = splitListValue(urls);
     $("customSourcesList").innerHTML = items.map((url) => `
       <div><span>rss</span><strong>${escapeHtml(url)}</strong><button data-remove-source type="button">×</button></div>
-    `).join("") || `<div><span>rss</span><strong>${escapeHtml(ui().settings.customRssMissing)}</strong><button data-remove-source type="button">×</button></div>`;
+    `).join("") || `<small>${escapeHtml(ui().settings.customRssMissing)}</small>`;
   }
 
   const decisionDefaults = {
@@ -5870,6 +5941,7 @@
     const custom = provider === "systemone";
     $("decisionModel").required = custom;
     $("decisionUrl").required = custom;
+    $("decisionEndpoint").open = custom || !!($("decisionModel").value || $("decisionUrl").value);
     const en = state.locale === "en";
     const suffix = provider === "openai" ? "/decisions" : "/systemone";
     $("decisionEndpointHint").textContent = provider === "clef"
@@ -5927,8 +5999,8 @@
           Number.isFinite(probability) ? (en ? "Probability " : "选项概率 ") + Math.round(probability * 100) + "%" : "",
           (en ? "Confidence " : "置信度 ") + Math.round(data.confidence * 100) + "%"].filter(Boolean).join(" · ");
       } else {
-        state.settings = data;
-        renderDecisionSettings(envMap(data));
+        renderSettings(data, false);
+        preferences.decisionSaved();
         status.textContent = DEMO_MODE ? (en ? "Demo only. Settings not saved." : "演示模式，未写入配置。")
           : (en ? "Decision settings saved." : "已保存决策设置。");
       }
@@ -5938,7 +6010,7 @@
     }
   }
 
-  function renderSettings(data) {
+  function renderSettings(data, syncSources = true) {
     state.settings = data || {};
     const paths = data.paths || {};
     const storageStats = data.storage_stats || {};
@@ -5951,11 +6023,9 @@
       { label: rowLabels.notesGit, value: paths.reading_notes_git_dir, derivedRole: "git" },
       { label: rowLabels.notesGitRemote, value: paths.reading_notes_git_remote, envKey: "PAPERFLOW_READING_NOTES_GIT_REMOTE" },
       { label: rowLabels.notesGitBranch, value: paths.reading_notes_git_branch || "main", envKey: "PAPERFLOW_READING_NOTES_GIT_BRANCH" },
-      { label: rowLabels.feishu, value: paths.write_feishu ? ui().common.yes : ui().common.no },
-      { label: rowLabels.ingest, value: paths.wiki_ingest ? ui().common.yes : ui().common.no }
     ];
     $("settingsList").className = "settings-list";
-    $("settingsList").innerHTML = rows.map((row) => `
+    const storageRows = rows.map((row) => `
       <div class="setting-row ${row.envKey ? "editable-path-row" : ""}">
         <strong>${escapeHtml(row.label)}</strong>
         ${row.envKey
@@ -5964,18 +6034,18 @@
             ? `<input data-derived-path="${escapeHtml(row.derivedRole)}" value="${escapeHtml(row.value || "")}" readonly autocomplete="off">`
             : `<span>${escapeHtml(row.value || "-")}</span>`}
       </div>
-    `).join("");
+    `);
+    const en = state.locale === "en";
+    $("settingsList").innerHTML = storageRows[0]
+      + `<details><summary>${en ? "Derived paths" : "自动生成的路径"}</summary>${storageRows.slice(1, 5).join("")}</details>`
+      + `<details id="gitSettings"><summary>${en ? "Notes repository" : "笔记仓库"}</summary>${storageRows.slice(5).join("")}</details>`;
     const notesRootInput = document.querySelector('[data-env-key="PAPERFLOW_NOTES_ROOT_DIR"]');
     notesRootInput?.addEventListener("input", updateDerivedNotesPathsPreview);
-    updateDerivedNotesPathsPreview();
+    if (notesRootInput?.value) updateDerivedNotesPathsPreview();
     if ($("cacheSizeStat")) $("cacheSizeStat").textContent = storageStats.cache_display || "-";
 
     const env = envMap(data);
     renderDecisionSettings(env);
-    const concurrency = envInfo(env, "PAPERFLOW_MAX_CONCURRENCY", "5");
-    const fallbackModel = envInfo(env, "PAPERFLOW_FALLBACK_LLM_MODEL", "GPT-4o");
-    if ($("maxConcurrencyInput")) $("maxConcurrencyInput").value = concurrency.value || "5";
-    if ($("fallbackModelInput")) $("fallbackModelInput").value = fallbackModel.value || "GPT-4o";
     const sourcePrefs = data.source_preferences || {};
     const reportPrefs = data.report_preferences || {};
     const advanced = data.advanced || {};
@@ -5983,7 +6053,7 @@
     $("settingEnableSemanticScholar").checked = sourcePrefs.enable_semantic_scholar !== false;
     $("settingEnableOpenReview").checked = sourcePrefs.enable_openreview !== false;
     $("settingEnableCustomRss").checked = Boolean(sourcePrefs.enable_custom_rss);
-    renderSettingTags("settingArxivCategories", sourcePrefs.arxiv_categories || ["cs.CL", "cs.AI", "cs.IR", "cs.LG"]);
+    preferences.categories(sourcePrefs.arxiv_categories || ["cs.CL", "cs.AI", "cs.IR", "cs.LG"]);
     setConferenceAccessMode(sourcePrefs.conference_access_mode || "public");
     setEnvFieldValue("semanticScholarApiKey", env, "SEMANTIC_SCHOLAR_API_KEY");
     setEnvFieldValue("openReviewUsername", env, "OPENREVIEW_USERNAME");
@@ -5992,89 +6062,73 @@
     updateSourceAuthStatus(sourcePrefs, env);
     renderConferenceSettings(sourcePrefs);
     renderRssUrls(sourcePrefs.custom_rss_urls || []);
-    syncDailySourceControls(sourcePrefs);
-    updateSourceCount();
-    document.querySelectorAll("[data-pref-mode]").forEach((button) => {
-      button.classList.toggle("active", button.dataset.prefMode === (reportPrefs.style || "standard"));
-    });
-    $("directWriteFeishu").checked = Boolean(reportPrefs.write_feishu);
+    if (syncSources) {
+      syncDailySourceControls(sourcePrefs);
+      updateSourceCount();
+    }
     $("writeFeishuReports").checked = Boolean(reportPrefs.write_feishu);
-    $("directPdfWriteFeishu").checked = Boolean(reportPrefs.write_feishu);
     $("wikiIngestSetting").checked = reportPrefs.wiki_ingest !== false;
     if ($("notesGitLlmReviewSetting")) $("notesGitLlmReviewSetting").checked = paths.reading_notes_git_llm_review !== false;
     $("dailyLimitInput").value = advanced.daily_limit ?? 30;
     $("relevanceThreshold").value = advanced.relevance_threshold ?? 60;
-    $("relevanceValue").textContent = $("relevanceThreshold").value;
     $("proxyInput").value = advanced.http_proxy || "";
-    $("envSettingsForm").className = "env-form";
-    $("envSettingsForm").innerHTML = [
-      envRow(env, "PAPERFLOW_LLM_PROVIDER", "LLM Provider", env.OPENAI_API_KEY ? "openai" : ""),
-      envRow(env, "PAPERFLOW_LLM_MODEL", "LLM Model"),
-      envRow(env, "OPENAI_API_KEY", "OpenAI API Key"),
-      envRow(env, "OPENAI_BASE_URL", "OpenAI Base URL"),
-      envRow(env, "MINERU_PARSE_ENABLED", "MinerU PDF Parse", "true"),
-      envRow(env, "MINERU_API_KEY", "MinerU API Key"),
-      envRow(env, "MINERU_API_BASE_URL", "MinerU Base URL", "https://mineru.net"),
-      envRow(env, "MINERU_MODEL_VERSION", "MinerU Model", "vlm"),
-      envRow(env, "MINERU_PARSE_TIMEOUT", "MinerU Timeout", "300"),
-      envRow(env, "PAPERFLOW_EMBED_PROVIDER", "Embedding Provider", env.OPENAI_API_KEY ? "openai" : "", ["PAPERFLOW_EMBEDDING_PROVIDER"]),
-      envRow(env, "PAPERFLOW_EMBED_MODEL", "Embedding Model", "", ["PAPERFLOW_EMBEDDING_MODEL"]),
-      envRow(env, "ANTHROPIC_API_KEY", "Anthropic API Key"),
-      envRow(env, "ANTHROPIC_BASE_URL", "Anthropic Base URL")
-    ].join("");
+    preferences.render(env);
   }
 
+  let loadingSettings;
   async function loadSettings() {
-    const data = await api("/api/settings");
-    renderSettings(data);
-    syncDateControls();
-    await loadCurrentProfile();
+    if (loadingSettings) return loadingSettings;
+    if (preferences.busy || $("settingsPanel").open) return;
+    $("prefDashboard").inert = true;
+    $("findSetting").disabled = true;
+    loadingSettings = (async () => {
+      try {
+        const data = await api("/api/settings");
+        renderSettings(data, !state.settings || JSON.stringify(data.source_preferences) !== JSON.stringify(state.settings.source_preferences));
+        syncDateControls();
+        await loadCurrentProfile();
+      } finally {
+        $("prefDashboard").inert = !state.settings;
+        $("findSetting").disabled = !state.settings;
+        preferences.offerGuide();
+        loadingSettings = null;
+      }
+    })();
+    return loadingSettings;
   }
 
-  async function saveSettings() {
+  function sourceValues() {
     const values = {};
-    document.querySelectorAll("[data-env-key]").forEach((input) => {
-      values[input.dataset.envKey] = input.value;
-    });
-    if ($("maxConcurrencyInput")) {
-      values.PAPERFLOW_MAX_CONCURRENCY = $("maxConcurrencyInput").value;
-    }
-    if ($("fallbackModelInput")) {
-      values.PAPERFLOW_FALLBACK_LLM_MODEL = $("fallbackModelInput").value;
-    }
-    values.PAPERFLOW_DEFAULT_ARXIV_CATEGORIES = Array.from($("settingArxivCategories").querySelectorAll("span")).map((item) => item.textContent.trim()).filter(Boolean).join(",");
-    values.PAPERFLOW_DEFAULT_CONFERENCES = selectedSettingConferences().join(",");
-    values.PAPERFLOW_CUSTOM_RSS_URLS = rssUrls().filter((url) => url !== ui().settings.customRssMissing).join(",");
+    values.PAPERFLOW_DEFAULT_ARXIV_CATEGORIES = selectedSourceValues("settingArxivCategories").join(",") || "[]";
+    values.PAPERFLOW_DEFAULT_CONFERENCES = selectedSettingConferences().join(",") || "[]";
+    values.PAPERFLOW_CUSTOM_RSS_URLS = rssUrls().join(",") || "[]";
     values.PAPERFLOW_ENABLE_ARXIV = String($("settingEnableArxiv").checked);
     values.PAPERFLOW_ENABLE_SEMANTIC_SCHOLAR = String($("settingEnableSemanticScholar").checked);
     values.PAPERFLOW_ENABLE_OPENREVIEW = String($("settingEnableOpenReview").checked);
     values.PAPERFLOW_ENABLE_CUSTOM_RSS = String($("settingEnableCustomRss").checked);
-    values.PAPERFLOW_CONFERENCE_ACCESS_MODE = document.querySelector('input[name="conferenceAccessMode"]:checked')?.value || "public";
-    values.PAPERFLOW_REPORT_STYLE = document.querySelector("[data-pref-mode].active")?.dataset.prefMode || "standard";
-    values.PAPERFLOW_WRITE_FEISHU = String($("writeFeishuReports").checked || $("directWriteFeishu").checked || $("directPdfWriteFeishu").checked);
-    values.PAPERFLOW_WIKI_INGEST = String($("wikiIngestSetting").checked);
-    values.PAPERFLOW_READING_NOTES_GIT_LLM_REVIEW = String($("notesGitLlmReviewSetting")?.checked !== false);
-    values.PAPERFLOW_DAILY_LIMIT = $("dailyLimitInput").value;
-    values.PAPERFLOW_RELEVANCE_THRESHOLD = $("relevanceThreshold").value;
-    values.HTTP_PROXY = $("proxyInput").value;
-    values.HTTPS_PROXY = $("proxyInput").value;
+    values.PAPERFLOW_CONFERENCE_ACCESS_MODE = currentConferenceAccessMode();
+    return values;
+  }
+
+  async function writeSettings(values) {
     const data = await api("/api/settings", { method: "POST", body: JSON.stringify({ values }) });
-    renderSettings(data);
-    state.reports = [];
-    state.currentReport = null;
-    state.wikiNodes = [];
-    state.wikiGraph = null;
-    state.wikiMap = null;
-    state.currentWikiNodeId = "";
-    state.currentWikiEditNodeId = "";
-    if ($("wikiQuery")) $("wikiQuery").value = "";
-    if (state.currentView === "wiki") {
-      await loadWiki();
-    } else if (state.currentView === "reports") {
-      await refreshReports({ keepSelection: false });
+    const changedSources = JSON.stringify(data.source_preferences) !== JSON.stringify(state.settings.source_preferences);
+    renderSettings(data, changedSources);
+    syncDateControls();
+    if (Object.hasOwn(values, "PAPERFLOW_NOTES_ROOT_DIR")) {
+      state.reports = [];
+      state.currentReport = null;
+      state.wikiNodes = [];
+      state.wikiGraph = null;
+      state.wikiMap = null;
+      state.currentWikiNodeId = "";
+      state.currentWikiEntry = null;
+      if ($("wikiQuery")) $("wikiQuery").value = "";
     }
-    showSettingsMessage(ui().settings.settingsSavedMessage);
-    showFeedbackToast("success", ui().settings.save, ui().settings.settingsSavedToast);
+  }
+
+  async function saveSettings() {
+    await preferences.save();
   }
 
   function joinPath(base, suffix) {
@@ -6102,30 +6156,34 @@
   }
 
   async function testProvider(kind) {
-    const data = await api("/api/provider-test", { method: "POST", timeoutMs: API_TIMEOUT_LONG_MS, body: JSON.stringify({ kind }) });
-    $("providerTestOutput").className = "answer";
-    $("providerTestOutput").textContent = JSON.stringify(data, null, 2);
+    const data = await api("/api/provider-test", {
+      method: "POST", timeoutMs: API_TIMEOUT_LONG_MS,
+      body: JSON.stringify({ kind, response_language: responseLanguage() })
+    });
+    const simulated = ["mock", "hash"].includes(data.provider);
+    const label = simulated
+      ? (state.locale === "en" ? "Simulation provider" : "当前使用模拟模型")
+      : (state.locale === "en" ? "Connected" : "连接成功");
+    $("providerTestOutput").textContent = data.message ||
+      [label, data.provider, data.model, data.dimensions,
+        kind === "llm" && /^pong[.!]?$/i.test(data.response?.trim() || "") ? "pong" : ""].filter(Boolean).join(" · ");
   }
 
   function showSettingsMessage(message) {
-    $("providerTestOutput").className = "answer";
-    $("providerTestOutput").textContent = message;
-    if (singlePane.matches && state.currentView === "settings" && !$("providerTestOutput").offsetWidth && message !== ui().settings.settingsSavedMessage) {
-      showFeedbackToast(message === ui().settings.inputUrl ? "warning" : "success", message);
-    }
+    if ($("settingsPanel").open) $("prefMessage").textContent = message;
+    else showFeedbackToast("success", message);
     setStatus(ui().common.updated);
   }
 
   function addCustomSource() {
     const input = $("sourceUrlInput");
     const value = input.value.trim();
-    if (!value) {
-      showSettingsMessage(ui().settings.inputUrl);
+    if (!/^https?:\/\//i.test(value) || !input.checkValidity() || /[,;]/.test(value)) {
+      showSettingsMessage(state.locale === "en" ? "Enter a valid HTTP(S) URL without commas or semicolons." : "请输入有效的 HTTP(S) 地址，逗号和分号请使用 URL 编码。");
       return;
     }
-    $("customSourcesList").insertAdjacentHTML("beforeend", `
-      <div><span>rss</span><strong>${escapeHtml(value)}</strong><button data-remove-source type="button">×</button></div>
-    `);
+    const urls = rssUrls();
+    if (!urls.includes(value)) renderRssUrls([...urls, value]);
     input.value = "";
     showSettingsMessage(ui().settings.sourceAdded);
   }
@@ -6165,6 +6223,7 @@
       $("userSelect").value = userId;
     }
     renderProfileForm(data);
+    preferences.close();
     showSettingsMessage(ui().settings.profileLoaded(userId));
   }
 
@@ -6180,19 +6239,12 @@
       $("toggleImport").setAttribute("aria-expanded", String(open));
       if (open) reveal([$("importPanel")]);
     });
-    document.querySelectorAll(".mobile-save").forEach(button => {
-      button.addEventListener("click", () => runAction(saveSettings, ui().settings.save));
-    });
     document.querySelectorAll(".chat-switch button").forEach(button => {
       button.addEventListener("click", () => switchChatPanel(button.dataset.panel));
     });
     function adaptControls() {
       $("sourceDrawer").placement = phone.matches ? "bottom" : "end";
       setText("#sourceTitle", phone.matches ? (state.locale === "zh" ? "来源" : "Sources") : ui().papers.sourceTitle);
-      document.querySelectorAll(".settings-index button").forEach((button, i) => {
-        if (singlePane.matches) button.setAttribute("aria-pressed", String(document.querySelectorAll(".setting-card")[i].classList.contains("current")));
-        else button.removeAttribute("aria-pressed");
-      });
     }
     adaptControls();
     phone.addEventListener("change", adaptControls);
@@ -6248,6 +6300,10 @@
       state.dailyPollToken += 1;
       setDailyTaskState("", "", false);
       state.currentUser = currentUser();
+      state.readingPollToken++;
+      renderReadingProgress(null);
+      clearReportViewer();
+      resumeReadingTask().catch(error => showFeedbackToast("warning", error.message));
       renderPush(null);
       runAction(async () => {
         startNewChat({ silent: true });
@@ -6435,6 +6491,10 @@
     $("reportViewerBody").addEventListener("mouseup", () => window.setTimeout(updateReportAnnotationToolbar, 0));
     $("reportViewerBody").addEventListener("keyup", updateReportAnnotationToolbar);
     window.addEventListener("scroll", hideReportAnnotationToolbar, true);
+    $("regenerateReport").addEventListener("click", async () => {
+      await runAction(regenerateReport, "生成报告");
+      $("regenerateReport").disabled = !!state.readingTask;
+    });
     $("readArxivBtn").addEventListener("click", () => runAction(() => directRead("arxiv"), "生成报告"));
     $("readPdfBtn").addEventListener("click", () => runAction(() => directRead("pdf"), "生成报告"));
 
@@ -6631,23 +6691,29 @@
     $("decisionForm").addEventListener("input", () => { $("decisionStatus").textContent = ""; });
     $("decisionForm").addEventListener("submit", event => {
       event.preventDefault();
-      runAction(() => submitDecisionSettings(false), ui().settings.save, {button: $("saveDecisionBtn")});
+      preferences.perform(() => submitDecisionSettings(false));
     });
-    $("testDecisionBtn").addEventListener("click", () => runAction(() => submitDecisionSettings(true)));
+    $("testDecisionBtn").addEventListener("click", () => preferences.perform(() => submitDecisionSettings(true)));
     $("saveSettingsBtn").addEventListener("click", () => runAction(saveSettings, "保存设置"));
     $("saveAdvancedSettingsBtn").addEventListener("click", () => runAction(saveSettings, "保存设置"));
     $("saveStorageSettingsBtn").addEventListener("click", () => runAction(saveSettings, "保存设置"));
-    $("testLlmBtn").addEventListener("click", () => runAction(() => testProvider("llm"), "测试 LLM"));
-    $("testEmbedBtn").addEventListener("click", () => runAction(() => testProvider("embedding"), "测试 Embedding"));
+    $("testLlmBtn").addEventListener("click", () => preferences.test("llm"));
+    $("testEmbedBtn").addEventListener("click", () => preferences.test("embedding"));
     document.querySelectorAll('input[name="conferenceAccessMode"]').forEach((input) => {
-      input.addEventListener("change", () => syncConferenceAccessUi(input.value));
+      input.addEventListener("change", () => {
+        if (input.value === "manual") $("settingEnableCustomRss").checked = true;
+        syncConferenceAccessUi(input.value);
+      });
     });
     $("settingConferenceList").addEventListener("change", (event) => {
       const input = event.target.closest("input[type='checkbox']");
       const item = event.target.closest(".conference-source-item");
       if (input && item) item.classList.toggle("active", input.checked);
     });
-    $("saveProfileBtn").addEventListener("click", () => runAction(saveProfile, "保存画像"));
+    $("saveProfileBtn").addEventListener("click", () => {
+      if ($("resetProfile").checked && !confirm(state.locale === "en" ? "Replace the existing profile?" : "确定要重置已有画像吗？")) return;
+      preferences.perform(saveProfile);
+    });
     $("addSourceUrlBtn").addEventListener("click", addCustomSource);
     $("sourceUrlInput").addEventListener("keydown", (event) => {
       if (event.key === "Enter") addCustomSource();
@@ -6658,20 +6724,12 @@
         const row = button.closest("div");
         const label = row?.querySelector("strong")?.textContent || ui().common.customSource;
         row?.remove();
+        renderRssUrls(rssUrls());
         showSettingsMessage(ui().settings.sourceRemoved(label));
       }
     });
-    document.querySelectorAll("[data-pref-mode]").forEach((button) => {
-      button.addEventListener("click", () => {
-        document.querySelectorAll("[data-pref-mode]").forEach((item) => item.classList.toggle("active", item === button));
-        showSettingsMessage(ui().settings.preferenceChanged(button.textContent.trim()));
-      });
-    });
-    $("relevanceThreshold").addEventListener("input", () => {
-      $("relevanceValue").textContent = $("relevanceThreshold").value;
-    });
-    $("exportMarkdownBtn").addEventListener("click", () => runAction(() => exportData("markdown"), "导出 Markdown"));
-    $("exportZipBtn").addEventListener("click", () => runAction(() => exportData("zip"), "导出 ZIP"));
+    $("exportMarkdownBtn").addEventListener("click", () => preferences.perform(() => exportData("markdown")));
+    $("exportZipBtn").addEventListener("click", () => preferences.perform(() => exportData("zip")));
   }
 
   function shiftDate(days) {
@@ -6701,6 +6759,14 @@
   }
 
   async function init() {
+    preferences = window.createPaperFlowSettings({
+      state, ui, api, envMap, envInfo, currentUser, sourceValues, writeSettings, testProvider,
+      restore: () => {
+        renderSettings(state.settings, false);
+        if (state.currentProfile) renderProfileForm(state.currentProfile);
+      },
+      escapeHtml, showFeedbackToast, demo: DEMO_MODE
+    });
     loadReportCardHighlights();
     bindEvents();
     applyLocale();
@@ -6712,7 +6778,7 @@
     if (!state.currentView) setView(view, false, { initial: true });
     if (view !== "wiki") refreshWikiStats();
     await Promise.all([loadLatestPush(), loadSettings()]);
-    await resumeDailyTask();
+    await Promise.all([resumeDailyTask(), resumeReadingTask()]);
   }
 
   window.addEventListener("DOMContentLoaded", () => {

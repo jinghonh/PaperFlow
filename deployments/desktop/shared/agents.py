@@ -21,11 +21,12 @@ from copy import deepcopy
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any, Dict, Iterable, Iterator, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Set, Tuple
 from uuid import uuid4
 
 import yaml
 
+from deployments.desktop.shared import model_catalog
 from paperflow import decisions
 from paperflow.providers import build_llm_provider, decision
 from paperflow import env as shared_env
@@ -52,6 +53,7 @@ _DAILY_TASK_LOCK = threading.Lock()
 _DAILY_TASKS: Dict[str, Dict[str, Any]] = {}
 _DAILY_TASK_BY_USER: Dict[str, str] = {}
 _READING_TASK_LOCK = threading.Lock()
+_READING_OUTPUT_LOCK = threading.Lock()
 _READING_TASKS: Dict[str, Dict[str, Any]] = {}
 
 ENV_PATH = runtime.paperflow_home() / ".env"
@@ -67,6 +69,7 @@ EDITABLE_ENV_KEYS = [
     "PAPERFLOW_LLM_PROVIDER",
     "PAPERFLOW_LLM_MODEL",
     "PAPERFLOW_FALLBACK_LLM_MODEL",
+    "READING_REPORT_LLM_TIMEOUT",
     "PAPERFLOW_EMBED_PROVIDER",
     "PAPERFLOW_EMBED_MODEL",
     "PAPERFLOW_EMBED_DIMENSIONS",
@@ -1063,6 +1066,22 @@ def save_settings(values: Dict[str, Any]) -> Dict[str, Any]:
         return _save_settings(values)
 
 
+def provider_models(provider: str, *, expected_base: Optional[str] = None, api_key: Optional[str] = None) -> dict:
+    """Take one credential snapshot. Never hold the settings lock during I/O."""
+    if provider not in model_catalog.DEFAULTS:
+        raise ValueError("Unsupported model provider.")
+    prefix = provider.upper()
+    with decision.settings_lock:
+        base = _env_text(prefix + "_BASE_URL")
+        key = "" if provider == "ollama" else _env_text(prefix + "_API_KEY")
+    # The browser can assert the displayed address but cannot specify a target.
+    if expected_base is not None and expected_base.rstrip("/") != base.rstrip("/"):
+        return {"provider": provider, "models": [], "reason": "endpoint_changed"}
+    if api_key is not None and provider != "ollama":
+        key = api_key.strip()
+    return model_catalog.list_models(provider, base, key)
+
+
 def _save_settings(values: Dict[str, Any]) -> Dict[str, Any]:
     updates: Dict[str, str] = {}
     for key, value in (values or {}).items():
@@ -1077,6 +1096,20 @@ def _save_settings(values: Dict[str, Any]) -> Dict[str, Any]:
     if not updates:
         return settings()
 
+    if any(any(c in value for c in ("\n", "\r", "\x00")) for value in updates.values()):
+        raise ValueError("Settings must be single-line values.")
+    for prefix in ("OPENAI", "ANTHROPIC"):
+        base, key = prefix + "_BASE_URL", prefix + "_API_KEY"
+        if base in updates and key not in updates and _env_text(key):
+            if updates[base].rstrip("/") != _env_text(base).rstrip("/"):
+                raise ValueError("Re-enter or clear the API key when changing the provider URL.")
+
+    if "READING_REPORT_LLM_TIMEOUT" in updates:
+        timeout = updates["READING_REPORT_LLM_TIMEOUT"]
+        if timeout and (not timeout.isdecimal() or not 30 <= int(timeout) <= 3600):
+            raise ValueError("Reading timeout must be 30–3600 seconds.")
+    if updates.get("PAPERFLOW_FALLBACK_LLM_MODEL") == "GPT-4o":
+        updates["PAPERFLOW_FALLBACK_LLM_MODEL"] = "gpt-4o"
     if any(k in decision.KEYS for k in updates):
         _decision_settings(updates)
     _merge_env_file(updates)
@@ -1381,7 +1414,43 @@ def _configured_daily_sources(
     }
 
 
-def test_provider(kind: str, values: Optional[dict] = None) -> Dict[str, Any]:
+def _llm_test_error(exc: Exception, en: bool) -> str:
+    """Return actionable diagnostics, not SDK messages that may contain a key or URL."""
+    from paperflow.providers.openai_compat import rejected_parameter
+
+    causes = set()
+    cause = exc
+    while cause and type(cause).__name__ not in causes:
+        causes.add(type(cause).__name__)
+        cause = cause.__cause__ or cause.__context__
+    status = getattr(exc, "status_code", None) or getattr(getattr(exc, "response", None), "status_code", None)
+    if causes & {"UnsupportedProtocol", "InvalidURL", "MissingSchema", "InvalidSchema"} or "_BASE_URL:" in str(exc):
+        return "Invalid Base URL. Use http:// or https://, or leave it blank." if en else "接口地址无效。请填写以 http:// 或 https:// 开头的地址，或留空使用默认地址。"
+    if causes & {"SSLError", "SSLCertVerificationError"}:
+        return "TLS verification failed. Check the certificate and proxy." if en else "TLS 验证失败，请检查证书和代理。"
+    if "gaierror" in causes:
+        return "DNS lookup failed. Check the host name." if en else "域名解析失败，请检查服务地址和 DNS。"
+    if "ProxyError" in causes:
+        return "Cannot reach the proxy. Check network settings." if en else "无法连接代理，请检查网络代理设置。"
+    if any("Timeout" in name for name in causes):
+        return "Request timed out. Check the service and network." if en else "请求超时，请检查模型服务和网络。"
+    if status in (401, 403):
+        return f"HTTP {status}: Check the API key and model access." if en else f"HTTP {status}，请检查 API Key 和模型访问权限。"
+    if status == 404:
+        return "HTTP 404: Check the endpoint and model ID." if en else "HTTP 404，请检查接口地址和模型名称。"
+    if status == 429:
+        return "HTTP 429: Check your quota and request rate." if en else "HTTP 429，请检查可用额度和请求频率。"
+    param = rejected_parameter(exc)
+    if param:
+        return f"The provider rejected {param}. Check model compatibility." if en else f"服务不支持参数 {param}，请检查模型兼容性。"
+    if status:
+        return f"HTTP {status}: The model service rejected the request." if en else f"HTTP {status}，模型服务未能处理请求。"
+    if causes & {"ConnectError", "APIConnectionError", "ConnectionError", "ConnectionRefusedError"}:
+        return "Cannot connect. Check the Base URL, service and proxy." if en else "无法连接模型服务，请检查接口地址、服务状态和网络代理。"
+    return "Model test failed. Check the provider and model configuration." if en else "模型测试失败，请检查提供商和模型配置。"
+
+
+def test_provider(kind: str, values: Optional[dict] = None, *, response_language: str = "zh") -> Dict[str, Any]:
     """Run an opt-in provider smoke test for the settings page."""
     normalized = (kind or "").strip().lower()
     if normalized == "decision":
@@ -1397,15 +1466,26 @@ def test_provider(kind: str, values: Optional[dict] = None) -> Dict[str, Any]:
         return {"kind": normalized, "ok": True, "provider": config.provider, "model": config.model,
                 "choice": answer.value, "confidence": answer.confidence, "probabilities": answer.probabilities}
     if normalized == "llm":
-        from paperflow.providers import build_llm_provider
+        from paperflow.providers import build_llm_provider, load_provider_config
 
-        provider = build_llm_provider()
-        response = provider.generate(
-            "Reply with exactly: pong",
-            system="You are a provider health checker.",
-            temperature=0.0,
-            max_tokens=8,
-        )
+        en = _normalize_response_language(response_language) == "en"
+        try:
+            provider = build_llm_provider()
+            response = provider.generate(
+                "Reply with exactly: pong",
+                system="You are a provider health checker.",
+                temperature=0.0,
+                max_tokens=64,
+            )
+        except Exception as exc:
+            raise ValueError(_llm_test_error(exc, en)) from None
+        if provider.name == "mock" and load_provider_config().llm_provider != "mock":
+            raise ValueError("Missing API key. Check the provider settings." if en else "未配置有效的 API Key，请检查模型与密钥设置。")
+        if not (response.text or "").strip():
+            raise ValueError(
+                "Connected, but the model returned no text. Check the model and token budget."
+                if en else "已连接，但模型未返回文本。请检查模型类型和输出额度。"
+            )
         return {
             "kind": "llm",
             "ok": True,
@@ -2662,6 +2742,7 @@ def create_reading_reports(
     paper_numbers: Iterable[Any],
     write_feishu: Optional[bool] = None,
     response_language: str = "zh",
+    on_progress: Optional[Callable[[int, str], None]] = None,
 ) -> Dict[str, Any]:
     push = db_ops.get_push_papers(push_id, user_id=user_id)
     if not push or not push.get("papers"):
@@ -2673,10 +2754,11 @@ def create_reading_reports(
     if not selected:
         return _reports_payload([], write_feishu_requested=should_write_feishu)
 
-    with _reading_agent_output_env_patch(), _local_only_feishu_doc_patch(not should_write_feishu):
+    with _READING_OUTPUT_LOCK, _reading_agent_output_env_patch(), _local_only_feishu_doc_patch(not should_write_feishu):
         docs = reading_agent.create_reading_report(
             user_id=user_id,
             paper_ids=selected,
+            on_progress=on_progress,
             papers=papers,
             send_to_feishu=should_write_feishu,
             request_metadata={
@@ -2708,6 +2790,7 @@ def read_arxiv(
     arxiv_id: str,
     write_feishu: Optional[bool] = None,
     response_language: str = "zh",
+    on_progress: Optional[Callable[[int, str], None]] = None,
 ) -> Dict[str, Any]:
     normalized_arxiv_id = _normalize_arxiv_id(arxiv_id)
     paper = db_ops.get_paper_by_arxiv_id(normalized_arxiv_id)
@@ -2727,26 +2810,9 @@ def read_arxiv(
         )
         paper = {**detail, "id": paper_id, "source": "arxiv"}
 
-    should_write_feishu = _env_bool("PAPERFLOW_WRITE_FEISHU", default=False) if write_feishu is None else bool(write_feishu)
-    language = _normalize_response_language(response_language)
-    with _reading_agent_output_env_patch(), _local_only_feishu_doc_patch(not should_write_feishu):
-        docs = reading_agent.create_reading_report(
-            user_id=user_id,
-            paper_ids=[],
-            papers=[paper],
-            send_to_feishu=should_write_feishu,
-            request_metadata={
-                "report_source_type": "desktop_arxiv",
-                "report_source_key": normalized_arxiv_id,
-                "report_source_name": normalized_arxiv_id,
-                "report_style": _configured_report_style(),
-                "response_language": language,
-            },
-        )
-    wiki_backfilled = _backfill_docs_to_wiki(user_id, docs)
-    payload = _reports_payload(docs, write_feishu_requested=should_write_feishu)
-    payload["wiki_backfilled"] = wiki_backfilled
-    return payload
+    return _direct_report(
+        user_id, paper, "desktop_arxiv", normalized_arxiv_id, write_feishu, response_language, on_progress,
+    )
 
 
 def read_local_pdf(
@@ -2755,6 +2821,7 @@ def read_local_pdf(
     title: str = "",
     write_feishu: Optional[bool] = None,
     response_language: str = "zh",
+    on_progress: Optional[Callable[[int, str], None]] = None,
 ) -> Dict[str, Any]:
     path = Path(str(pdf_path or "")).expanduser()
     if not path.is_absolute():
@@ -2770,26 +2837,95 @@ def read_local_pdf(
         "pdf_path": str(path),
         "url": str(path),
     }
-    should_write_feishu = _env_bool("PAPERFLOW_WRITE_FEISHU", default=False) if write_feishu is None else bool(write_feishu)
-    language = _normalize_response_language(response_language)
-    with _reading_agent_output_env_patch(), _local_only_feishu_doc_patch(not should_write_feishu):
+    return _direct_report(
+        user_id, paper, "desktop_pdf_path", str(path), write_feishu, response_language, on_progress,
+    )
+
+
+def _direct_report(
+    user_id: str,
+    paper: dict,
+    source: str,
+    key: str,
+    write_feishu: Optional[bool],
+    response_language: str,
+    on_progress: Optional[Callable[[int, str], None]],
+    replace_path: Optional[Path] = None,
+) -> Dict[str, Any]:
+    send = _env_bool("PAPERFLOW_WRITE_FEISHU") if write_feishu is None else bool(write_feishu)
+    with _READING_OUTPUT_LOCK, _reading_agent_output_env_patch(), _local_only_feishu_doc_patch(not send):
         docs = reading_agent.create_reading_report(
             user_id=user_id,
             paper_ids=[],
             papers=[paper],
-            send_to_feishu=should_write_feishu,
+            send_to_feishu=send,
+            on_progress=on_progress,
+            regenerate=replace_path is not None,
+            replace_path=replace_path,
             request_metadata={
-                "report_source_type": "desktop_pdf_path",
-                "report_source_key": str(path),
-                "report_source_name": path.name,
+                "report_source_type": source,
+                "report_source_key": key,
+                "report_source_name": Path(key).name,
                 "report_style": _configured_report_style(),
-                "response_language": language,
+                "response_language": _normalize_response_language(response_language),
             },
         )
-    wiki_backfilled = _backfill_docs_to_wiki(user_id, docs)
-    payload = _reports_payload(docs, write_feishu_requested=should_write_feishu)
-    payload["wiki_backfilled"] = wiki_backfilled
+    backfilled = _backfill_docs_to_wiki(user_id, docs)
+    payload = _reports_payload(docs, write_feishu_requested=send)
+    payload["wiki_backfilled"] = backfilled
     return payload
+
+
+def _regeneration_source(user_id: str, report_id: str) -> tuple[dict, Path]:
+    # Only replace an existing report resolved by the server for this owner.
+    record = next((r for r in _all_report_records()
+                   if r["report_id"] == report_id and r["user_id"] == user_id), None)
+    if not record:
+        raise ValueError("Report not found for this profile.")
+    path = Path(record["_path"]).resolve()
+    if path.suffix.lower() != ".md" or not any(path.is_relative_to(root.resolve()) for root in _reading_report_dirs()):
+        raise ValueError("Invalid report location.")
+    metadata = record["metadata"]
+    paper = reading_agent._report_paper_from_metadata(metadata, record)
+    if paper.get("arxiv_id"):
+        original = db_ops.get_paper_by_arxiv_id(paper["arxiv_id"]) or {}
+        paper = {**original, **{k: v for k, v in paper.items() if v}}
+    pdf = _resolve_project_path(paper.get("pdf_path"))
+    if pdf and pdf.is_file() and pdf.suffix.lower() == ".pdf":
+        paper["pdf_path"] = str(pdf)
+    else:
+        paper.pop("pdf_path", None)
+        if not paper.get("arxiv_id") and not paper.get("pdf_url"):
+            raise ValueError("No PDF or arXiv source available for this report.")
+    return paper, path
+
+
+def start_direct_reading_task(
+    *, user_id: str, kind: str, source: str, title: str = "",
+    response_language: str = "zh", write_feishu: Optional[bool] = None,
+) -> dict:
+    if not user_id or not source:
+        raise ValueError("A user and paper source are required.")
+    if kind == "arxiv":
+        source = _normalize_arxiv_id(source)
+        paper = {"arxiv_id": source, "title": "arXiv · " + source}
+        def work(progress):
+            return read_arxiv(user_id, source, write_feishu, response_language, on_progress=progress)
+    elif kind == "pdf":
+        paper = {"title": title or Path(source).stem, "pdf_path": source}
+        def work(progress):
+            return read_local_pdf(user_id, source, title, write_feishu, response_language, on_progress=progress)
+    elif kind == "regenerate":
+        paper, path = _regeneration_source(user_id, source)
+        def work(progress):
+            return _direct_report(user_id, paper, "desktop_regenerate", source, write_feishu,
+                                  response_language, progress, replace_path=path)
+    else:
+        raise ValueError("Unknown reading task.")
+    return _queue_reading(
+        user_id, [paper], work, response_language, write_feishu,
+        kind=kind, request_key=(kind, source), original_id=source if kind == "regenerate" else "",
+    )
 
 
 def _write_reading_placeholder(
@@ -2849,130 +2985,67 @@ def _reading_language_notice(response_language: str) -> str:
 def _reading_task_payload(task: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     if not task:
         return None
-    return {key: value for key, value in task.items() if key not in {"thread", "internal_docs", "progress_dir"}}
+    private = {"thread", "internal_docs", "progress_dir", "request_key"}
+    return deepcopy({key: value for key, value in task.items() if key not in private})
 
 
-def _finish_reading_task(task_id: str) -> None:
+def _finish_reading_task(task_id: str, work: Callable) -> None:
     with _READING_TASK_LOCK:
-        task = _READING_TASKS.get(task_id)
-        if not task:
-            return
-        task["status"] = "running"
-        task["progress_phase"] = "running"
-        task["updated_at"] = _task_timestamp()
-    user_id = str(task.get("user_id") or "")
-    push_id = str(task.get("push_id") or "")
-    response_language = str(task.get("response_language") or "zh")
-    write_feishu = task.get("write_feishu")
-    selected_numbers = list(task.get("selected_numbers") or [])
-    docs = list(task.get("internal_docs") or [])
-    completed_docs: List[Dict[str, Any]] = []
-    errors: List[str] = []
+        task = _READING_TASKS[task_id]
+        task.update(status="running", progress_phase="fetching", updated_at=_task_timestamp())
+        task["phases"] = ["fetching"] * len(task["internal_docs"])
+    docs = task["internal_docs"]
 
-    if not selected_numbers:
+    def progress(index: int, phase: str) -> None:
         with _READING_TASK_LOCK:
-            task = _READING_TASKS.get(task_id)
-            if task:
-                task["status"] = "completed"
-                task["progress_phase"] = "completed"
-                task["completed_docs"] = []
-                task["errors"] = []
-                task["completed_at"] = _task_timestamp()
-                task["updated_at"] = task["completed_at"]
-        return
+            task["phases"][index] = phase
+            task.update(progress_phase=phase, updated_at=_task_timestamp())
 
-    # 1) 先把所有选中的论文标记为"精读中"，让前端能实时看到占位文件。
-    running_steps = [
-        "已创建精读报告占位文件。",
-        _reading_language_notice(response_language),
-        "正在解析 PDF；如已配置 MinerU，会优先使用 MinerU。",
-        "正在调用 LLM 生成 Q1-Q7 精读内容。",
-    ]
-    for index, _number in enumerate(selected_numbers):
-        doc = docs[index] if index < len(docs) else {}
-        paper = doc.get("paper_raw") or doc.get("paper") or {}
-        report_path = Path(str(doc.get("report_path") or ""))
-        if not str(report_path):
-            continue
-        try:
-            _write_reading_placeholder(
-                user_id=user_id,
-                paper=paper,
-                report_path=report_path,
-                status="running",
-                steps=running_steps,
-                response_language=response_language,
-            )
-        except Exception:
-            pass
-
-    with _READING_TASK_LOCK:
-        task = _READING_TASKS.get(task_id)
-        if task:
-            task["progress_phase"] = "reading"
-            task["current_index"] = len(selected_numbers)
-            task["updated_at"] = _task_timestamp()
-
-    # 2) 一次性批量生成，交给 reading-agent 内置的并发（PAPERFLOW_READING_REPORT_CONCURRENCY /
-    #    PAPERFLOW_MAX_CONCURRENCY，默认 3）同时精读多篇论文，而不是一篇一篇地串行处理。
-    result_docs: List[Dict[str, Any]] = []
-    batch_error: Optional[str] = None
     try:
-        result = create_reading_reports(
-            user_id=user_id,
-            push_id=push_id,
-            paper_numbers=selected_numbers,
-            write_feishu=write_feishu,
-            response_language=response_language,
-        )
-        result_docs = list(result.get("created_docs") or [])
+        result = work(progress)
+        generated = result["created_docs"]
+        by_id = {doc["paper"]["id"]: doc for doc in generated if doc["paper"].get("id") is not None}
+        errors = []
+        completed = []
+        # Metadata enrichment can change filenames. A partial batch must never
+        # assign one paper's report to a different paper's progress ID.
+        for index, doc in enumerate(docs):
+            paper = doc["paper_raw"]
+            matched = generated[0] if len(docs) == 1 and generated else by_id.get(paper.get("id"))
+            if matched and matched.get("report_id"):
+                completed.append(matched)
+                with _READING_TASK_LOCK:
+                    task["created_docs"][index] = matched
+                    task["phases"][index] = "saved"
+            else:
+                errors.append(f"{paper.get('title')}: reading report generation failed")
+        with _READING_TASK_LOCK:
+            task["feishu_warning"] = result.get("feishu_warning")
     except Exception as exc:
-        batch_error = str(exc)
-
-    # A completed report can have a different filename after metadata enrichment.
-    # Match by database ID, never by the position of a partial result.
-    by_paper = {item["paper"]["id"]: item for item in result_docs if (item.get("paper") or {}).get("id") is not None}
-    for index, doc in enumerate(docs):
-        paper = doc["paper_raw"]
-        report_path = Path(doc["report_path"])
-        matched = by_paper.get(paper.get("id"))
-        if matched:
-            completed_docs.append(matched)
-            with _READING_TASK_LOCK:
-                task = _READING_TASKS.get(task_id)
-                if task:
-                    task["completed_count"] = int(task.get("completed_count") or 0) + 1
-                    if index < len(task.get("created_docs") or []):
-                        task["created_docs"][index] = matched
-                    task["updated_at"] = _task_timestamp()
-        else:
-            error = batch_error or "reading report generation failed"
-            errors.append(f"{paper.get('title') or selected_numbers[index]}: {error}")
-            if str(report_path):
-                _write_reading_placeholder(
-                    user_id=user_id,
-                    paper=paper,
-                    report_path=report_path,
-                    status="failed",
-                    steps=["已创建精读报告占位文件。", _reading_language_notice(response_language), "后台精读任务执行失败。"],
-                    error=error,
-                    response_language=response_language,
-                )
-            with _READING_TASK_LOCK:
-                task = _READING_TASKS.get(task_id)
-                if task:
-                    task["failed_count"] = int(task.get("failed_count") or 0) + 1
-                    task["updated_at"] = _task_timestamp()
+        errors = [str(exc)]
+        completed = []
 
     with _READING_TASK_LOCK:
-        task = _READING_TASKS.get(task_id)
-        if task:
-            task["status"] = "failed" if errors and not completed_docs else "completed"
-            task["progress_phase"] = task["status"]
-            task["completed_docs"] = completed_docs
-            task["errors"] = errors
-            task["completed_at"] = _task_timestamp()
-            task["updated_at"] = task["completed_at"]
+        for index, doc in enumerate(docs):
+            if task["created_docs"][index]["report_id"] != task["progress_ids"][index]:
+                continue
+            task["phases"][index] = "failed"
+            try:
+                _write_reading_placeholder(
+                    user_id=task["user_id"], paper=doc["paper_raw"], report_path=Path(doc["report_path"]),
+                    status="failed", steps=[_reading_language_notice(task["response_language"])],
+                    error=" · ".join(errors), response_language=task["response_language"],
+                )
+            except OSError:
+                pass
+        status = "completed" if completed else "failed"
+        now = _task_timestamp()
+        task.update(
+            status=status, progress_phase=status, completed_docs=completed, completed_count=len(completed),
+            failed_count=len(docs) - len(completed), errors=errors, completed_at=now, updated_at=now,
+            template_count=sum(doc.get("generation_status") == "template" for doc in completed),
+            fallback_count=sum(doc.get("generation_status") == "fallback" for doc in completed),
+        )
 
 
 def start_reading_reports_task(
@@ -2991,6 +3064,22 @@ def start_reading_reports_task(
     if not selected:
         raise ValueError("No valid papers selected")
     selected_papers = reading_agent.resolve_selected_papers(selected, papers)
+    def work(progress):
+        return create_reading_reports(
+            user_id=user_id, push_id=push_id, paper_numbers=selected, write_feishu=write_feishu,
+            response_language=response_language, on_progress=progress,
+        )
+
+    return _queue_reading(
+        user_id, selected_papers, work, response_language, write_feishu,
+        kind="reading_reports", request_key=("batch", push_id, *selected), push_id=push_id, selected=selected,
+    )
+
+
+def _queue_reading(
+    user_id: str, selected_papers: list, work: Callable, response_language: str, write_feishu: Optional[bool],
+    *, kind: str, request_key: tuple, original_id: str = "", push_id: str = "", selected: Optional[list] = None,
+) -> dict:
     # Progress must never overwrite a user's last successful report. Keep its
     # files alive only as long as the corresponding task remains in the registry.
     progress_dir = tempfile.TemporaryDirectory(prefix="paperflow-reading-")
@@ -3024,12 +3113,15 @@ def start_reading_reports_task(
     now = _task_timestamp()
     task: Dict[str, Any] = {
         "task_id": task_id,
-        "kind": "reading_reports",
+        "kind": kind,
+        "request_key": request_key,
+        "original_id": original_id,
+        "phases": ["queued"] * len(docs),
         "status": "queued",
         "progress_phase": "queued",
         "user_id": user_id,
         "push_id": push_id,
-        "selected_numbers": selected,
+        "selected_numbers": selected or [1],
         "total_count": len(docs),
         "completed_count": 0,
         "failed_count": 0,
@@ -3042,18 +3134,43 @@ def start_reading_reports_task(
         "created_at": now,
         "updated_at": now,
     }
-    thread = threading.Thread(target=_finish_reading_task, args=(task_id,), daemon=True)
+    thread = threading.Thread(target=_finish_reading_task, args=(task_id, work), daemon=True)
     task["thread"] = thread
     with _READING_TASK_LOCK:
+        for existing in _READING_TASKS.values():
+            if existing.get("user_id") != user_id or existing["status"] in _TERMINAL_TASK_STATUSES:
+                continue
+            if existing.get("request_key") == request_key:
+                progress_dir.cleanup()
+                snapshot = _reading_task_payload(existing)
+                return {"task": snapshot, "created_docs": snapshot["created_docs"], "count": len(docs)}
         _READING_TASKS[task_id] = task
         _prune_task_registry(_READING_TASKS)
+        snapshot = _reading_task_payload(task)
     thread.start()
-    return {"task": _reading_task_payload(task), "created_docs": task["created_docs"], "count": len(docs)}
+    return {"task": snapshot, "created_docs": snapshot["created_docs"], "count": len(docs)}
 
 
-def get_reading_reports_task(task_id: str) -> Dict[str, Any]:
+def get_reading_reports_task(task_id: str, user_id: str = "") -> Dict[str, Any]:
     with _READING_TASK_LOCK:
-        return {"task": _reading_task_payload(_READING_TASKS.get(str(task_id or "").strip()))}
+        task = _READING_TASKS.get(task_id)
+        if not task_id and user_id:
+            task = next((r for r in reversed(_READING_TASKS.values())
+                         if r["user_id"] == user_id and r["status"] not in _TERMINAL_TASK_STATUSES), None)
+        if task and user_id and task["user_id"] != user_id:
+            task = None
+        return {"task": _reading_task_payload(task)}
+
+
+def _generation_status(info: dict) -> str:
+    provider = info.get("generation_provider")
+    if provider == "paperflow":
+        return "pending"
+    if provider in {"heuristic", "mock"} or info.get("generation_model") == "PaperFlow template":
+        return "template"
+    if info.get("used_fallback_model"):
+        return "fallback"
+    return "ai" if provider else "unknown"
 
 
 def _doc_payloads(docs: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -3074,6 +3191,8 @@ def _doc_payloads(docs: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
             ),
             "pdf_path": doc.get("pdf_path"),
             "paper": _paper_card(doc.get("paper") or {}, index + 1),
+            "generation_status": _generation_status(doc.get("report_payload") or {}),
+            "generation_model": (doc.get("report_payload") or {}).get("generation_model"),
             "reused": bool(doc.get("reused")),
             "feishu_error": doc.get("feishu_error"),
         }
@@ -3125,6 +3244,9 @@ def _report_summary_payload(report: Dict[str, Any]) -> Dict[str, Any]:
         "report_version": report["report_version"],
         "generation_provider": report["generation_provider"],
         "generation_model": report["generation_model"],
+        "generation_status": _generation_status(report.get("metadata") or {}),
+        "report_revision": (report.get("metadata") or {}).get("report_revision"),
+        "can_regenerate": bool(report.get("arxiv_id") or report.get("pdf_url") or (report.get("metadata") or {}).get("pdf_path")),
         "snippet": report["snippet"],
     }
 

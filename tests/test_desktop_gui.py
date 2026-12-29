@@ -146,6 +146,7 @@ def test_desktop_settings_exposes_storage_paths() -> None:
 def test_desktop_settings_page_renders_storage_paths_as_inputs() -> None:
     html = (PROJECT_ROOT / "deployments" / "desktop" / "static" / "index.html").read_text(encoding="utf-8")
     script = (PROJECT_ROOT / "deployments" / "desktop" / "static" / "desktop.js").read_text(encoding="utf-8")
+    script += (PROJECT_ROOT / "deployments/desktop/static/settings.js").read_text(encoding="utf-8")
 
     assert '<script src="desktop.js"></script>' in html
     assert 'id="saveStorageSettingsBtn" class="primary" type="button">保存设置</button>' in html
@@ -1815,6 +1816,7 @@ def test_desktop_source_settings_explain_conference_auth() -> None:
     html = (PROJECT_ROOT / "deployments/desktop/static/index.html").read_text(encoding="utf-8")
     script = (PROJECT_ROOT / "deployments/desktop/static/desktop.js").read_text(encoding="utf-8")
     css = (PROJECT_ROOT / "deployments/desktop/static/desktop.css").read_text(encoding="utf-8")
+    script += (PROJECT_ROOT / "deployments/desktop/static/settings.js").read_text(encoding="utf-8")
 
     assert 'name="conferenceAccessMode"' in html
     assert 'value="credential"' in html
@@ -1826,9 +1828,9 @@ def test_desktop_source_settings_explain_conference_auth() -> None:
     assert "settings-model" in html
     assert "settings-source" in html
     assert "settings-storage" in html
-    assert "模型与密钥" in html
+    assert "模型与密钥" in script
     assert "论文来源" in html
-    assert "需要登录的会议源不要混在普通下拉框里" in html
+    assert "选择本地授权后才需要填写凭据" in html
     assert "updateSourceAuthStatus(sourcePrefs, env)" in script
     assert "renderConferenceSettings(sourcePrefs)" in script
     assert "selectedSettingConferences().join(\",\")" in script

@@ -775,3 +775,37 @@ def test_normalize_research_directions_falls_back_to_pending_after_openai_timeou
     assert captured["timeout_override"] == 9.0
     assert result["canonical_directions"] == []
     assert result["pending_candidates"][0]["candidate_key"] == "scientific-planning-for-protein-design"
+
+
+def test_reading_timeout_is_independent_and_legacy_fallback_uses_api_id(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_TIMEOUT", "60")
+    monkeypatch.delenv("READING_REPORT_LLM_TIMEOUT", raising=False)
+    assert llm_parser._get_reading_report_timeout() == 300
+    monkeypatch.setenv("READING_REPORT_LLM_TIMEOUT", "600")
+    assert llm_parser._get_reading_report_timeout() == 600
+    monkeypatch.setenv("PAPERFLOW_LLM_MODEL", "gpt-6-luna")
+    monkeypatch.setenv("PAPERFLOW_FALLBACK_LLM_MODEL", "GPT-4o")
+    assert llm_parser._get_openai_fallback_parser_model() == "gpt-4o"
+    monkeypatch.setenv("PAPERFLOW_LLM_MODEL", "gpt-4o")
+    assert llm_parser._get_openai_fallback_parser_model() == ""
+    monkeypatch.setenv("PAPERFLOW_FALLBACK_LLM_MODEL", "Custom-ID")
+    assert llm_parser._get_openai_fallback_parser_model() == "Custom-ID"
+
+
+def test_reading_report_marks_real_backup_and_rejects_metadata_only(monkeypatch):
+    monkeypatch.setenv("PAPERFLOW_LLM_MODEL", "gpt-6-luna")
+    monkeypatch.setenv("PAPERFLOW_FALLBACK_LLM_MODEL", "GPT-4o")
+    monkeypatch.setattr(llm_parser, "_get_llm_parser_provider", lambda: "openai")
+    requests = []
+
+    def generate(*args, model_override=None, **kw):
+        requests.append(model_override)
+        if model_override:
+            return {"paper_summary": "Backup answer", "generation_model": "made-up"}
+
+    monkeypatch.setattr(llm_parser, "_generate_json_with_openai", generate)
+    result = llm_parser.synthesize_reading_report_with_llm(paper={"title": "T"})
+    assert requests == [None, "gpt-4o"]
+    assert result["used_fallback_model"] and result["generation_model"] == "gpt-4o"
+    monkeypatch.setattr(llm_parser, "_generate_json_with_configured_llm", lambda **kw: {"generation_model": "X"})
+    assert llm_parser.synthesize_reading_report_with_llm(paper={"title": "T"}) is None

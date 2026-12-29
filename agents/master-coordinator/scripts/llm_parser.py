@@ -11,10 +11,16 @@ LLM Parser - 使用大语言模型解析用户意图
 import json
 import os
 import re
+import sys
 from pathlib import Path
 from typing import Dict, Any, Optional, List, Set
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from paperflow.providers.config import provider_base_url
+from paperflow.providers.openai_compat import create_chat_completion
 
 try:
     from dotenv import load_dotenv
@@ -121,46 +127,6 @@ def _get_openai_parser_model() -> str:
     )
 
 
-def _openai_reasoning_effort() -> str:
-    return (_get_first_env_value("OPENAI_REASONING_EFFORT") or "max").strip()
-
-
-def _openai_reasoning_effort_disabled() -> bool:
-    return _openai_reasoning_effort().lower() in {"", "0", "false", "off", "none", "default"}
-
-
-def _openai_reasoning_effort_candidates() -> List[str]:
-    if _openai_reasoning_effort_disabled():
-        return []
-    candidates = [_openai_reasoning_effort(), "max", "high"]
-    result: List[str] = []
-    seen: Set[str] = set()
-    for candidate in candidates:
-        value = str(candidate or "").strip()
-        key = value.lower()
-        if not value or key in seen:
-            continue
-        seen.add(key)
-        result.append(value)
-    return result
-
-
-def _is_unsupported_reasoning_error(exc: Exception) -> bool:
-    text = str(exc).lower()
-    if "reasoning" not in text and "effort" not in text:
-        return False
-    unsupported_tokens = (
-        "unsupported",
-        "not supported",
-        "unknown parameter",
-        "unrecognized",
-        "invalid parameter",
-        "extra inputs are not permitted",
-        "unexpected keyword",
-    )
-    return any(token in text for token in unsupported_tokens)
-
-
 def _get_fallback_generation_model() -> str:
     return (
         _get_first_env_value(
@@ -177,6 +143,9 @@ def _get_fallback_generation_model() -> str:
 
 def _get_openai_fallback_parser_model() -> str:
     fallback = _get_first_env_value("PAPERFLOW_FALLBACK_LLM_MODEL")
+    # Older desktop builds saved the display name as a case-sensitive API ID.
+    if fallback == "GPT-4o":
+        fallback = "gpt-4o"
     primary = _get_openai_parser_model()
     return fallback if fallback and fallback != primary else ""
 
@@ -215,7 +184,7 @@ def _get_openai_client(timeout_override: Optional[float] = None) -> Optional[Ope
     if timeout_override is not None:
         timeout = float(timeout_override)
 
-    return OpenAI(api_key=api_key, base_url=base_url, timeout=timeout, max_retries=0)
+    return OpenAI(api_key=api_key, base_url=provider_base_url("openai", base_url), timeout=timeout, max_retries=0)
 
 
 def _is_placeholder_hf_token(api_key: Optional[str]) -> bool:
@@ -256,13 +225,12 @@ def _get_hf_llm_model() -> str:
 
 
 def _get_reading_report_timeout() -> float:
-    raw_timeout = os.environ.get("READING_REPORT_LLM_TIMEOUT", "").strip()
-    if not raw_timeout:
-        raw_timeout = _get_first_env_value("OPENAI_API_TIMEOUT", "HF_LLM_TIMEOUT", "HF_API_TIMEOUT") or "60"
+    # Report synthesis has a much larger output budget than ordinary API calls.
     try:
-        return max(30.0, float(raw_timeout))
+        timeout = float(os.environ.get("READING_REPORT_LLM_TIMEOUT", "").strip() or 300)
     except ValueError:
-        return 60.0
+        return 300.0
+    return max(30.0, timeout) if 0 < timeout < float("inf") else 300.0
 
 
 def _resolve_hf_provider(primary_env_name: str, fallback_env_name: str = "HF_INFERENCE_PROVIDER") -> str:
@@ -1250,21 +1218,10 @@ def _generate_json_with_openai(
     ]
 
     def _create_completion(token_budget: int, *, use_response_format: bool):
-        kwargs = {
-            "model": model,
-            "messages": messages,
-            "temperature": 0,
-            "max_tokens": token_budget,
-        }
-        if use_response_format:
-            kwargs["response_format"] = {"type": "json_object"}
-        for effort in _openai_reasoning_effort_candidates():
-            try:
-                return client.chat.completions.create(**{**kwargs, "reasoning_effort": effort})
-            except Exception as exc:
-                if not _is_unsupported_reasoning_error(exc):
-                    raise
-        return client.chat.completions.create(**kwargs)
+        return create_chat_completion(
+            client, model=model, messages=messages, temperature=0,
+            max_tokens=token_budget, json_object=use_response_format,
+        )
 
     def _parse_response(response: Any) -> Optional[Dict[str, Any]]:
         try:
@@ -1290,17 +1247,6 @@ def _generate_json_with_openai(
         response = _create_completion(max(max_tokens, 1024), use_response_format=False)
         return _parse_response(response)
     except Exception as e:
-        if any(token in str(e).lower() for token in ["response_format", "json_object", "unsupported", "not support"]):
-            try:
-                response = _create_completion(max(max_tokens, 1024), use_response_format=False)
-                parsed = _parse_response(response)
-                if parsed is not None:
-                    return parsed
-                retry_tokens = min(max(max_tokens * 4, 2048), 4096)
-                response = _create_completion(retry_tokens, use_response_format=False)
-                return _parse_response(response)
-            except Exception as retry_exc:
-                e = retry_exc
         if any(token in str(e).lower() for token in ["401", "unauthorized", "invalid api key", "incorrect api key"]):
             global LLM_FALLBACK_DISABLED
             LLM_FALLBACK_DISABLED = True
@@ -1319,8 +1265,8 @@ def _generate_json_with_configured_llm(
         if not isinstance(result, dict):
             return result
         annotated = dict(result)
-        annotated.setdefault("generation_provider", provider)
-        annotated.setdefault("generation_model", model)
+        annotated["generation_provider"] = provider
+        annotated["generation_model"] = model
         return annotated
 
     provider = _get_llm_parser_provider()
@@ -1358,7 +1304,7 @@ def _generate_json_with_configured_llm(
             max_tokens=max_tokens,
             timeout_override=timeout_override,
         )
-        if openai_result is None:
+        if not openai_result:
             fallback_model = _get_openai_fallback_parser_model()
             if fallback_model:
                 print(f"Primary LLM parser model failed; retrying with fallback model: {fallback_model}")
@@ -1369,8 +1315,10 @@ def _generate_json_with_configured_llm(
                     timeout_override=timeout_override,
                     model_override=fallback_model,
                 )
-                if openai_result is not None:
+                if openai_result:
                     model = fallback_model
+        if openai_result:
+            openai_result["used_fallback_model"] = model != _get_openai_parser_model()
         return annotate(openai_result, openai_provider, model)
 
     return None
@@ -1768,7 +1716,13 @@ def synthesize_reading_report_with_llm(
         if values:
             normalized[key] = values
 
-    return normalized or None
+    if not any(normalized.get(k) for k in (
+        "one_sentence_summary", "problem_analysis", "solution_approach",
+        "core_method", "paper_summary", "main_contributions", "key_results",
+    )):
+        return None
+    normalized["used_fallback_model"] = bool(result.get("used_fallback_model"))
+    return normalized
 
 
 def _learn_new_direction(direction: Dict[str, Any], source_text: str) -> bool:

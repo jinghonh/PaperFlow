@@ -6,13 +6,13 @@ import "@shoelace-style/shoelace/dist/components/dialog/dialog.js";
 import "@shoelace-style/shoelace/dist/components/progress-ring/progress-ring.js";
 import { animate } from "motion/mini";
 import {
-  createElement, Newspaper, BookOpenText, Network, MessagesSquare, Settings2,
+  createElement, Search, X, Check, CheckCheck, CircleHelp, WandSparkles, LayoutGrid, Minus, RotateCcw, Cpu, LibraryBig, ContactRound, FileText, HardDrive, Newspaper, BookOpenText, Network, MessagesSquare, Settings2,
   RefreshCw, CircleUserRound, Layers3, ChevronRight, ChevronLeft, SlidersHorizontal,
   Undo2, ArrowLeft, Keyboard, Download, Clock3, Ban, ChevronDown,
   ListFilter, ArrowUpRight, BookOpen, CalendarDays, History, Library, MessageCircle, Plus, Monitor, Sun, Moon
 } from "lucide";
 
-const symbols = { Newspaper, BookOpenText, Network, MessagesSquare, Settings2,
+const symbols = { Search, X, Check, CheckCheck, CircleHelp, WandSparkles, LayoutGrid, Minus, RotateCcw, Cpu, LibraryBig, ContactRound, FileText, HardDrive, Newspaper, BookOpenText, Network, MessagesSquare, Settings2,
   RefreshCw, CircleUserRound, Layers3, ChevronRight, ChevronLeft, SlidersHorizontal,
   Undo2, ArrowLeft, Keyboard, Download, Clock3, Ban, ChevronDown,
   ListFilter, ArrowUpRight, BookOpen, CalendarDays, History, Library, MessageCircle, Plus, Monitor, Sun, Moon };

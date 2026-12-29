@@ -130,7 +130,18 @@ def _api_source_options(_query_params: Dict[str, Any], _body: Dict[str, Any]) ->
 
 
 def _api_provider_test(_query_params: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any]:
-    return agents.test_provider(str(body.get("kind") or ""), values=body.get("values") or {})
+    return agents.test_provider(
+        str(body.get("kind") or ""), values=body.get("values") or {},
+        response_language=str(body.get("response_language") or "zh"),
+    )
+
+
+def _api_provider_models(_query_params: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any]:
+    if any(not isinstance(value, str) for value in body.values()):
+        raise ValueError("Invalid model list request.")
+    return agents.provider_models(
+        body.get("provider", ""), expected_base=body.get("base_url"), api_key=body.get("api_key")
+    )
 
 
 def _api_users(_query_params: Dict[str, Any], _body: Dict[str, Any]) -> Dict[str, Any]:
@@ -225,7 +236,9 @@ def _api_report_delete(_query_params: Dict[str, Any], body: Dict[str, Any]) -> D
 
 
 def _api_read_status(query_params: Dict[str, Any], _body: Dict[str, Any]) -> Dict[str, Any]:
-    return agents.get_reading_reports_task(str(query_params.get("task_id") or "").strip())
+    return agents.get_reading_reports_task(
+        str(query_params.get("task_id") or "").strip(), str(query_params.get("user_id") or "").strip(),
+    )
 
 
 def _api_must_read(query_params: Dict[str, Any], _body: Dict[str, Any]) -> Dict[str, Any]:
@@ -327,6 +340,12 @@ def _api_read_arxiv(_query_params: Dict[str, Any], body: Dict[str, Any]) -> Dict
     user_id = str(body.get("user_id") or "").strip()
     if not user_id:
         raise ValueError("user_id is required")
+    if body.get("background") is True:
+        return agents.start_direct_reading_task(
+            user_id=user_id, kind="arxiv", source=str(body.get("arxiv_id") or "").strip(),
+            title=str(body.get("title") or "").strip(), write_feishu=body.get("write_feishu"),
+            response_language=_response_language(body),
+        )
     return agents.read_arxiv(
         user_id=user_id,
         arxiv_id=str(body.get("arxiv_id") or "").strip(),
@@ -339,11 +358,25 @@ def _api_read_pdf(_query_params: Dict[str, Any], body: Dict[str, Any]) -> Dict[s
     user_id = str(body.get("user_id") or "").strip()
     if not user_id:
         raise ValueError("user_id is required")
+    if body.get("background") is True:
+        return agents.start_direct_reading_task(
+            user_id=user_id, kind="pdf", source=str(body.get("pdf_path") or "").strip(),
+            title=str(body.get("title") or "").strip(), write_feishu=body.get("write_feishu"),
+            response_language=_response_language(body),
+        )
     return agents.read_local_pdf(
         user_id=user_id,
         pdf_path=str(body.get("pdf_path") or "").strip(),
         title=str(body.get("title") or "").strip(),
         write_feishu=body.get("write_feishu"),
+        response_language=_response_language(body),
+    )
+
+
+def _api_read_regenerate(_query_params: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any]:
+    return agents.start_direct_reading_task(
+        user_id=str(body.get("user_id") or "").strip(), kind="regenerate",
+        source=str(body.get("report_id") or "").strip(), write_feishu=body.get("write_feishu"),
         response_language=_response_language(body),
     )
 
@@ -461,6 +494,7 @@ GET_ROUTES: Dict[str, ApiHandler] = {
 }
 
 POST_ROUTES: Dict[str, ApiHandler] = {
+    "/api/provider-models": _api_provider_models,
     "/api/provider-test": _api_provider_test,
     "/api/settings": _api_save_settings,
     "/api/profile": _api_create_profile,
@@ -471,6 +505,7 @@ POST_ROUTES: Dict[str, ApiHandler] = {
     "/api/read": _api_read,
     "/api/read/arxiv": _api_read_arxiv,
     "/api/read/pdf": _api_read_pdf,
+    "/api/read/regenerate": _api_read_regenerate,
     "/api/submit": _api_submit,
     "/api/reports/delete": _api_report_delete,
     "/api/wiki/ask": _api_wiki_ask,

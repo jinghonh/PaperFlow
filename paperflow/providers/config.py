@@ -12,6 +12,7 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
+from urllib.parse import urlsplit
 
 from paperflow.runtime import paperflow_home
 
@@ -24,6 +25,28 @@ except ImportError:  # pragma: no cover - optional dependency
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
+
+
+PROVIDER_BASE_URLS = {
+    "openai": "https://api.openai.com/v1",
+    "anthropic": "https://api.anthropic.com",
+    "ollama": "http://localhost:11434",
+}
+
+
+def provider_base_url(provider: str, value: Optional[str] = None) -> str:
+    """Resolve blank settings before SDKs can re-read an empty environment variable."""
+    if value is None:
+        value = os.environ.get(provider.upper() + "_BASE_URL", "")
+    url = value.strip() or PROVIDER_BASE_URLS[provider]
+    try:
+        parts = urlsplit(url)
+        valid = parts.scheme in ("http", "https") and parts.hostname and parts.port != 0
+    except ValueError:
+        valid = False
+    if not valid:
+        raise ValueError(f"Invalid {provider.upper()}_BASE_URL: expected an HTTP(S) address.")
+    return url
 
 
 @dataclass(frozen=True)

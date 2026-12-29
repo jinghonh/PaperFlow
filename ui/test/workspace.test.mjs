@@ -201,11 +201,14 @@ test("small screens switch between reports, chat, settings and readable Wiki row
   }
   await expect(p.locator("#chatInput")).toHaveValue("draft");
   await go("settings");
-  await expect(p.locator(".env-row input").first()).toBeVisible();
-  assert.ok((await p.locator(".env-row input").first().boundingBox()).width > 130);
-  for (const tab of await p.locator(".settings-index button").all()) {
-    await tab.tap();
+  await expect(p.locator("#readingModes button")).toHaveCount(3);
+  await expect(p.locator("#prefDashboard input[type=text]")).toHaveCount(0);
+  for (const item of await p.locator("#prefSections button").all()) {
+    await item.tap();
+    await expect(p.locator("#settingsPanel")).toBeVisible();
     await expect(p.locator(".setting-card:visible")).toHaveCount(1);
+    assert.equal(await p.locator("#prefBody").evaluate(el=>el.scrollWidth - el.clientWidth),0);
+    await p.tap(".pref-dialog-head button");
     assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth),320);
   }
   await p.setViewportSize({width:844, height:390});
@@ -261,7 +264,7 @@ test("mobile profile exposes translated theme controls and all panes use dark su
   await p.tap("#finishSources");
   for (const [view, panel] of Object.entries({
     papers:".paper-card",reports:".report-list-pane",wiki:".wiki-main",
-    chat:".chat-main",settings:".setting-card.current"
+    chat:".chat-main",settings:".pref-block"
   })) {
     await p.tap('[data-view="'+view+'"]');
     await expect(p.locator(panel).first()).toHaveCSS("background-color","rgb(26, 39, 38)");
@@ -290,7 +293,8 @@ test("switching themes works even when browser storage is unavailable", async t 
 test("decision provider is independent, optional and localized", async t => {
   const p = await workspace(t, 390, 844, "en");
   await p.click('[data-view="settings"]');
-  await p.locator(".settings-index button").filter({hasText:"Decision model"}).click();
+  await p.click('#prefSections [data-section="advanced"]');
+  await p.getByRole("button", {name:/Decision model/}).click();
   await expect(p.locator("#decisionEnabled")).not.toBeChecked();
   await expect(p.locator("#decisionPrivacy")).toBeHidden();
   await p.selectOption("#decisionFallback","llm");
@@ -309,4 +313,224 @@ test("decision provider is independent, optional and localized", async t => {
   await p.click("#saveDecisionBtn");
   await expect(p.locator("#decisionStatus")).toContainText("Demo only");
   assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth),390);
+});
+
+test("reading presets, undo, custom limits, search and report cancellation", async t => {
+  const p = await workspace(t);
+  await p.click('[data-view="settings"]');
+  const modes = p.locator("#readingModes button");
+  await expect(modes.nth(1)).toHaveAttribute("aria-pressed","true");
+  await modes.first().click();
+  await expect(p.locator("#limitDisplay")).toHaveText("10");
+  await expect(p.locator("#relevanceThreshold")).toHaveValue("75");
+  await expect(p.locator('[data-pref-mode="brief"]')).toHaveAttribute("aria-pressed","true");
+  await p.click("#undoSetting");
+  await expect(p.locator("#limitDisplay")).toHaveText("30");
+  await p.click("#limitChoose");
+  await p.fill("#dailyLimitInput", "123");
+  await p.click("#saveSettingsBtn");
+  await expect(p.locator("#limitDisplay")).toHaveText("123");
+  await expect(p.locator("#customMode")).toBeVisible();
+  await p.keyboard.press("/");
+  await p.fill("#prefQuery","Wiki");
+  await p.keyboard.press("Enter");
+  await p.click("#wikiIngestSetting");
+  await p.click('[data-pref-mode="deep"]');
+  await p.keyboard.press("Escape");
+  await expect(p.locator("#wikiIngestSetting")).toBeChecked();
+  await expect(p.locator('[data-pref-mode="standard"]')).toHaveAttribute("aria-pressed","true");
+  await p.click("#wikiIngestSetting");
+  await expect(p.locator("#undoSetting")).toBeVisible();
+  await expect(p.locator("#prefDashboard")).not.toHaveAttribute("inert","");
+  await p.click('[data-view="papers"]');
+  await p.click('[data-view="settings"]');
+  await expect(p.locator("#wikiIngestSetting")).not.toBeChecked();
+  await expect(p.locator("#limitDisplay")).toHaveText("123");
+});
+
+test("setup guide keeps a draft, reveals relevant credentials and commits only on confirmation", async t => {
+  const p = await workspace(t,390,844,"en");
+  await p.click('[data-view="settings"]');
+  await p.click("#setupGuide");
+  await p.click('#guideModes [data-reading="2"]');
+  await p.click("#guideNext");
+  await p.click("#settingEnableOpenReview");
+  await p.click("#guideNext");
+  await p.click('[name=PAPERFLOW_LLM_PROVIDER][value=ollama]');
+  await expect(p.locator('#llmChoice select')).toHaveValue("qwen2.5:7b-instruct");
+  await expect(p.locator('[data-env-key="OPENAI_API_KEY"]')).toBeHidden();
+  await p.click("#guideNext");
+  await expect(p.locator("#guideReview")).toContainText("ollama");
+  await p.keyboard.press("Escape");
+  await expect(p.locator("#limitDisplay")).toHaveText("30");
+  await expect(p.locator("[data-section=model]").first()).toContainText("gpt-4o");
+  await p.click("#setupGuide");
+  await p.click('#guideModes [data-reading="2"]');
+  await p.click("#guideNext");
+  await expect(p.locator("#settingEnableOpenReview")).toBeChecked();
+  await p.click("#guideNext");
+  await p.click('[name=PAPERFLOW_LLM_PROVIDER][value=mock]');
+  await p.click("#guideNext");
+  await p.click("#guideNext");
+  await expect(p.locator("#settingsPanel")).toBeHidden();
+  await expect(p.locator("#limitDisplay")).toHaveText("50");
+  await expect(p.locator("#prefSections [data-section=model]")).toContainText("mock-llm");
+});
+
+test("RSS needs an address and provider secrets are never copied into endpoint changes", async t => {
+  const p = await workspace(t);
+  await p.click('[data-view="settings"]');
+  await p.click('#prefSections [data-section=source]');
+  await p.click("#settingEnableCustomRss");
+  await p.click("#saveSettingsBtn");
+  await expect(p.locator("#prefMessage")).toContainText("RSS");
+  await p.fill("#sourceUrlInput","https://example.org/feed.xml");
+  await p.click("#addSourceUrlBtn");
+  await expect(p.locator("#customSourcesList strong")).toHaveCount(1);
+  await p.click("#saveSettingsBtn");
+  await expect(p.locator("#settingsPanel")).toBeHidden();
+  await p.click('#prefSections [data-section=source]');
+  await expect(p.locator("#customSourcesList strong")).toHaveText("https://example.org/feed.xml");
+  await p.keyboard.press("Escape");
+  await p.click('#prefSections [data-section=model]');
+  await expect(p.locator('[data-env-key=OPENAI_API_KEY]')).toHaveValue("");
+  await p.click("#openaiEndpoint summary");
+  await p.fill("[data-env-key=OPENAI_BASE_URL]","https://example.invalid/v1");
+  await p.click("#saveSettingsBtn");
+  await expect(p.locator("#prefMessage")).toContainText("重新输入");
+  await p.keyboard.press("Escape");
+  await p.click('#prefSections [data-section=model]');
+  await expect(p.locator("[data-env-key=OPENAI_BASE_URL]")).toHaveValue("");
+});
+
+test("model list is fetched on demand, shared across selectors and refreshed without changing settings", async t => {
+  const p = await workspace(t,390,844);
+  const queries = [], saves = [];
+  let slowReply;
+  const slow = new Promise(resolve => {slowReply = resolve;});
+  await p.route("**/api/**", async route => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname;
+    let data = {};
+    if (path === "/api/settings") {
+      if (req.method() === "POST") saves.push(req.postDataJSON().values);
+      data = {editable_env:{
+        OPENAI_API_KEY:{value:"***",present:true,is_secret:true},
+        PAPERFLOW_LLM_PROVIDER:{value:"openai"},PAPERFLOW_LLM_MODEL:{value:"my-model"},
+        PAPERFLOW_EMBED_PROVIDER:{value:"openai"},PAPERFLOW_EMBED_MODEL:{value:"my-embed"}
+      }};
+    } else if (path === "/api/provider-models") {
+      const payload = req.postDataJSON();
+      queries.push(payload);
+      if (payload.provider === "ollama") {
+        await slow;
+        data = {models:["late-result"]};
+      } else if (payload.provider === "anthropic") {
+        data = {reason:"unauthorized",models:[]};
+      } else {
+        data = {models:["my-model","my-embed","gateway/new-"+queries.length, "a","b","c","d","e","f"]};
+      }
+    } else if (path === "/api/users") data = {users:["user_demo"]};
+    await route.fulfill({json:{ok:true,...data}});
+  });
+  await p.goto(origin+"/index.html?lang=zh#settings");
+  await p.waitForSelector("#prefDashboard:not([inert])");
+  assert.equal(queries.length,0);
+  await p.click("#prefSections [data-section=model]");
+  const llm = p.locator("#llmChoice select");
+  await expect(llm).toHaveValue("my-model");
+  await expect(llm.locator('option[value="gateway/new-1"]')).toHaveCount(1);
+  assert.deepEqual(queries,[{provider:"openai",base_url:""}]);
+  await p.click("#embeddingOptions summary");
+  await expect(p.locator("#embedChoice optgroup").first().locator("option")).toHaveText(["my-embed"]);
+  assert.equal(queries.length,1);
+  await p.click("#llmChoice [data-filter]");
+  await p.fill("#llmChoice .catalog-filter","gateway");
+  await expect(llm.locator("optgroup option")).toHaveCount(1);
+  await p.click("#llmChoice [data-filter]");
+  await p.click("#llmChoice [data-refresh]");
+  await expect(p.locator('#embedChoice option[value="gateway/new-2"]')).toHaveCount(1);
+  await expect(llm).toHaveValue("my-model");
+  await p.click('[name="PAPERFLOW_LLM_PROVIDER"][value=ollama]');
+  await expect.poll(()=>queries.length).toBe(3);
+  await p.click('[name="PAPERFLOW_LLM_PROVIDER"][value=anthropic]');
+  slowReply();
+  await expect(p.locator("#llmChoice [role=status]")).toContainText("权限");
+  await expect(llm.locator('option[value="late-result"]')).toHaveCount(0);
+  await llm.selectOption("");
+  await p.fill("#llmChoice input[data-env-key]","draft-model");
+  await p.fill("[data-env-key=ANTHROPIC_API_KEY]","temporary-key");
+  assert.equal(queries.length,4);
+  await p.click("#llmChoice [data-refresh]");
+  await expect.poll(()=>queries.length).toBe(5);
+  assert.equal(queries.at(-1).api_key,"temporary-key");
+  await expect(p.locator("#llmChoice input[data-env-key]")).toHaveValue("draft-model");
+  await p.keyboard.press("Escape");
+  assert.deepEqual(saves,[]);
+  await p.click("#prefSections [data-section=model]");
+  await expect(llm.locator('option[value="gateway/new-6"]')).toHaveCount(1);
+  await llm.selectOption("gateway/new-6");
+  await p.click("#saveSettingsBtn");
+  await expect(p.locator("#settingsPanel")).toBeHidden();
+  assert.deepEqual(saves,[{PAPERFLOW_LLM_MODEL:"gateway/new-6"}]);
+});
+
+test("advanced reading timeout and catalog-backed fallback survive a panel round trip", async t => {
+  const p = await workspace(t,390,844);
+  await p.click('[data-view=settings]');
+  await p.click('#prefSections [data-section=advanced]');
+  await expect(p.locator("#readingTimeout")).toHaveValue("300");
+  await expect(p.locator('#fallbackOptions optgroup option[value="gpt-4.1-mini"]')).toHaveCount(1);
+  await expect(p.locator('#fallbackOptions option[value="GPT-4o"]')).toHaveCount(0);
+  await p.selectOption("#fallbackOptions select","gpt-4.1-mini");
+  await p.selectOption("#readingTimeout","600");
+  await p.click("#saveAdvancedSettingsBtn");
+  await p.click('#prefSections [data-section=advanced]');
+  await expect(p.locator("#fallbackOptions select")).toHaveValue("gpt-4.1-mini");
+  await expect(p.locator("#readingTimeout")).toHaveValue("600");
+  await p.selectOption("#fallbackOptions select","__none__");
+  await p.click("#saveAdvancedSettingsBtn");
+  await p.click('#prefSections [data-section=advanced]');
+  await expect(p.locator("#fallbackOptions select")).toHaveValue("__none__");
+});
+
+test("template warning, background regeneration, revision-safe annotations and reload", async t => {
+  const p = await workspace(t,390,844);
+  const report = {report_id:"r1",title:"Example",user_id:"user_demo",arxiv_id:"2612.41116",
+    markdown:"Old",generation_status:"template",generation_model:"PaperFlow template",can_regenerate:true};
+  const task = {user_id:"user_demo",task_id:"reading_example",original_id:"r1",kind:"regenerate",
+    total_count:1,completed_count:0,progress_ids:["progress"],phases:["generating"],status:"running",
+    created_docs:[{report_id:"progress",title:"Example"}]};
+  let submitted = 0;
+  await p.route("**/api/**",async route=>{
+    const req=route.request();
+    const path=new URL(req.url()).pathname;
+    let result={};
+    if (path==="/api/users") result={users:["user_demo"]};
+    if (path==="/api/reports") result={reports:[report]};
+    if (path==="/api/reports/content") result={report};
+    if (path==="/api/read/regenerate"){
+      assert.equal(req.postDataJSON().report_id,"r1");
+      submitted++;
+      result={task};
+    }
+    if (path==="/api/read/status") result={task:submitted?task:null};
+    await route.fulfill({json:{ok:true,...result}});
+  });
+  await p.evaluate(()=>localStorage.setItem("paperflow.report.annotations.r1","<p>Old annotation</p>"));
+  await p.goto(origin+"/index.html?lang=zh#reports");
+  await p.click('.report-row');
+  await expect(p.locator("#reportBadge")).toHaveText("模板报告");
+  await expect(p.locator("#reportViewerBody")).toHaveText("Old annotation");
+  p.once("dialog",dialog=>dialog.accept());
+  await p.click('#regenerateReport');
+  await expect(p.locator('#readingProgress')).toContainText("重新生成");
+  await p.reload();
+  await expect(p.locator('#readingProgress')).toContainText("AI 精读");
+  Object.assign(report,{markdown:"New analysis",generation_status:"fallback",generation_model:"gpt-4o",report_revision:"new"});
+  Object.assign(task,{status:"completed",completed_docs:[report],created_docs:[report],completed_count:1,fallback_count:1});
+  await expect(p.locator('#readingProgress')).toBeHidden();
+  await expect(p.locator("#reportBadge")).toHaveText("备用模型精读");
+  await expect(p.locator("#reportViewerBody")).toHaveText("New analysis");
+  assert.equal(submitted,1);
 });

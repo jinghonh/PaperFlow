@@ -15,7 +15,8 @@ from typing import Iterator, Optional, Protocol
 
 import requests
 
-from .config import ProviderConfig, load_provider_config
+from .config import ProviderConfig, load_provider_config, provider_base_url
+from .openai_compat import create_chat_completion
 
 
 @dataclass(frozen=True)
@@ -64,46 +65,6 @@ def _field(value: object, name: str, default: object = None) -> object:
     return getattr(value, name, default)
 
 
-def _reasoning_effort() -> str:
-    return (os.environ.get("OPENAI_REASONING_EFFORT") or "max").strip()
-
-
-def _reasoning_effort_disabled() -> bool:
-    return _reasoning_effort().lower() in {"", "0", "false", "off", "none", "default"}
-
-
-def _reasoning_effort_candidates() -> list[str]:
-    if _reasoning_effort_disabled():
-        return []
-    candidates = [_reasoning_effort(), "max", "high"]
-    result: list[str] = []
-    seen: set[str] = set()
-    for candidate in candidates:
-        value = str(candidate or "").strip()
-        key = value.lower()
-        if not value or key in seen:
-            continue
-        seen.add(key)
-        result.append(value)
-    return result
-
-
-def _is_unsupported_reasoning_error(exc: Exception) -> bool:
-    text = str(exc).lower()
-    if "reasoning" not in text and "effort" not in text:
-        return False
-    unsupported_tokens = (
-        "unsupported",
-        "not supported",
-        "unknown parameter",
-        "unrecognized",
-        "invalid parameter",
-        "extra inputs are not permitted",
-        "unexpected keyword",
-    )
-    return any(token in text for token in unsupported_tokens)
-
-
 class OpenAILLM:
     name = "openai"
 
@@ -111,7 +72,7 @@ class OpenAILLM:
         from openai import OpenAI  # local import keeps dependency optional
 
         self.model = model
-        self._client = OpenAI(api_key=api_key, base_url=base_url, timeout=timeout)
+        self._client = OpenAI(api_key=api_key, base_url=provider_base_url("openai", base_url), timeout=timeout)
 
     def generate(
         self,
@@ -126,39 +87,19 @@ class OpenAILLM:
             messages.append({"role": "system", "content": system})
         messages.append({"role": "user", "content": prompt})
 
-        kwargs = {
-            "model": self.model,
-            "messages": messages,
-            "temperature": temperature,
-            "max_tokens": max_tokens,
-        }
-        efforts = _reasoning_effort_candidates()
-        response = None
-        last_reasoning_error: Optional[Exception] = None
-        for effort in efforts:
-            try:
-                response = self._client.chat.completions.create(**{**kwargs, "reasoning_effort": effort})
-                break
-            except Exception as exc:
-                if not _is_unsupported_reasoning_error(exc):
-                    raise
-                last_reasoning_error = exc
-        if response is None:
-            try:
-                response = self._client.chat.completions.create(**kwargs)
-            except Exception:
-                if last_reasoning_error is not None:
-                    raise
-                raise
-
-        choice = response.choices[0].message.content or ""
-        usage = getattr(response, "usage", None)
+        response = create_chat_completion(
+            self._client, model=self.model, messages=messages, temperature=temperature, max_tokens=max_tokens,
+        )
+        choices = _field(response, "choices") or []
+        message = _field(choices[0], "message") if choices else None
+        choice = _field(message, "content") or ""
+        usage = _field(response, "usage")
         return LLMResponse(
             text=choice,
             model=self.model,
             provider=self.name,
-            prompt_tokens=getattr(usage, "prompt_tokens", 0) or 0,
-            completion_tokens=getattr(usage, "completion_tokens", 0) or 0,
+            prompt_tokens=_field(usage, "prompt_tokens", 0) or 0,
+            completion_tokens=_field(usage, "completion_tokens", 0) or 0,
         )
 
     def stream_generate(
@@ -174,7 +115,8 @@ class OpenAILLM:
             messages.append({"role": "system", "content": system})
         messages.append({"role": "user", "content": prompt})
 
-        stream = self._client.chat.completions.create(
+        stream = create_chat_completion(
+            self._client,
             model=self.model,
             messages=messages,
             temperature=temperature,
@@ -198,7 +140,7 @@ class AnthropicLLM:
         from anthropic import Anthropic  # local import keeps dependency optional
 
         self.model = model
-        self._client = Anthropic(api_key=api_key, base_url=base_url, timeout=timeout)
+        self._client = Anthropic(api_key=api_key, base_url=provider_base_url("anthropic", base_url), timeout=timeout)
 
     def generate(
         self,
@@ -259,7 +201,7 @@ class OllamaLLM:
 
     def __init__(self, model: str, base_url: str = "http://localhost:11434", timeout: float = 120.0) -> None:
         self.model = model
-        self._base_url = base_url.rstrip("/")
+        self._base_url = provider_base_url("ollama", base_url).rstrip("/")
         self._timeout = timeout
 
     def generate(

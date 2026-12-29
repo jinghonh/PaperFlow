@@ -12,6 +12,7 @@
     <link rel="stylesheet" href="desktop.css">
     <link rel="stylesheet" href="journal.css">
     <link rel="stylesheet" href="theme.css">
+    <link rel="stylesheet" href="settings.css">
   </head>
   <body data-page="papers">
     <a class="skip-to-content" href="#mainContent">跳到主要内容</a>
@@ -92,6 +93,7 @@
               <span data-glyph="Layers3"></span><span id="batchLabel">当前批次</span><span data-glyph="ChevronRight"></span>
             </button>
           </div>
+          <button type="button" id="findSetting" data-glyph="Search"><span data-en="Search settings">搜索设置</span><kbd>/</kbd></button>
         </header>
 
         <section id="papers" class="view active" data-title="论文推荐" data-kicker="Today's Papers">
@@ -145,6 +147,7 @@
         </section>
 
         <section id="reports" class="view" data-title="精读报告" data-kicker="Reading Reports">
+          <div id="readingProgress" class="reading-progress" role="status" hidden></div>
           <div class="reports-layout">
             <aside class="report-list-pane">
               <div class="pane-head">
@@ -190,6 +193,10 @@
                   <button id="openReportDocBtn" type="button" disabled>飞书文档</button>
                   <button id="copyReportPathBtn" type="button" disabled>复制路径</button>
                 </div>
+              </div>
+              <div id="reportQuality" hidden>
+                <span id="reportBadge"></span><span id="reportExplanation"></span>
+                <button type="button" id="regenerateReport" data-glyph="RefreshCw"><span>重新生成</span></button>
               </div>
               <div class="annotation-toolbar" aria-label="报告标注工具">
                 <button class="annotation-swatch bg-red" type="button" data-annotation-command="backColor" data-annotation-value="#fee2e2" title="浅红背景" aria-label="浅红背景"></button>
@@ -326,199 +333,249 @@
         </section>
 
         <section id="settings" class="view" data-title="设置" data-kicker="Settings">
-          <nav class="settings-index" aria-label="设置"></nav>
-          <div class="settings-grid">
-            <section class="setting-card settings-model">
-              <div class="setting-card-head">
-                <span>1</span>
-                <h2>模型与密钥</h2>
+          <div id="prefDashboard" inert>
+            <div class="pref-heading">
+              <h2><span data-en="Reading mode">阅读模式</span><button type="button" id="modeHelp" data-glyph="CircleHelp" aria-label="阅读模式说明"></button><small id="customMode" data-en="Custom" hidden>自定义</small></h2>
+              <div class="pref-tools">
+                <span id="prefStatus" role="status"></span>
+                <button id="undoSetting" type="button" hidden data-en="Undo">撤销</button>
+                <button type="button" id="setupGuide" data-glyph="WandSparkles"><span data-en="Setup guide">设置向导</span></button>
               </div>
-              <div id="envSettingsForm" class="env-form empty">尚未加载 .env 设置。</div>
-              <div class="setting-inline-grid">
-                <label>并发请求 <input id="maxConcurrencyInput" type="number" min="1" max="10" value="5"></label>
-                <label>备用模型 <input id="fallbackModelInput" value="GPT-4o"></label>
-              </div>
-              <div class="button-row">
-                <button id="testLlmBtn" type="button">测试 LLM</button>
-                <button id="testEmbedBtn" type="button">测试 Embedding</button>
-                <button id="saveSettingsBtn" class="primary" type="button">保存设置</button>
-              </div>
-              <pre id="providerTestOutput" class="answer empty">尚未运行提供商测试。</pre>
-            </section>
-
-            <section class="setting-card settings-decision">
-              <div class="setting-card-head">
-                <span>3</span>
-                <h2 data-en="Decision model">决策模型</h2>
-                <label class="decision-toggle"><input id="decisionEnabled" form="decisionForm" type="checkbox"><strong data-en="Enable">启用</strong></label>
-              </div>
-              <form id="decisionForm" autocomplete="off">
-                <div class="decision-fields">
-                  <label><span data-en="Provider">提供商</span>
-                    <select id="decisionProvider">
-                      <option value="clef">Clef / Clef-flash</option>
-                      <option value="jev">TypeSafe Jev</option>
-                      <option value="openai">OpenAI Decisions</option>
-                      <option value="systemone" data-en="Custom System One">自定义 System One</option>
-                    </select>
-                  </label>
-                  <label><span data-en="Model">模型名称</span><input id="decisionModel" spellcheck="false"></label>
-                  <label class="decision-url"><span data-en="Base URL or full endpoint">Base URL 或完整接口地址</span><input id="decisionUrl" type="url" spellcheck="false"></label>
-                  <label><span>API Key</span><input id="decisionKey" type="password" autocomplete="new-password" placeholder="独立密钥" data-en-placeholder="Separate key"></label>
+            </div>
+            <div class="pref-modes" id="readingModes"></div>
+            <div class="pref-panels">
+              <section class="pref-block">
+                <div class="pref-head">
+                  <h2 data-glyph="SlidersHorizontal"><span data-en="Quick settings">常用设置</span></h2>
+                  <button type="button" id="resetQuick" data-glyph="RotateCcw"><span data-en="Reset defaults">恢复默认</span></button>
                 </div>
-                <p id="decisionEndpointHint"></p>
-                <div class="decision-fields numeric">
-                  <label><span data-en="Min confidence">最低置信度</span><input id="decisionThreshold" type="number" min="0.5" max="1" step="0.01" required></label>
-                  <label><span data-en="Timeout (s)">超时（秒）</span><input id="decisionTimeout" type="number" min="1" max="60" step="any" required></label>
-                  <label><span data-en="Paper limit">候选论文上限</span><input id="decisionLimit" type="number" min="1" max="32" required></label>
-                </div>
-                <label class="decision-fallback"><span data-en="If confidence is low">低置信度处理</span>
-                  <select id="decisionFallback">
-                    <option value="existing" data-en="Keep original behavior">沿用原流程</option>
-                    <option value="llm" data-en="Ask the current LLM to confirm">由当前 LLM 独立复核</option>
-                  </select>
-                </label>
-                <p id="decisionPrivacy" hidden data-en="Review also sends the evidence to your configured LLM. Only matching judgments are used.">复核会将相同材料发给当前 LLM，仅在两者判断一致时采纳。</p>
-                <fieldset>
-                  <legend data-en="Use for">应用范围</legend>
-                  <div class="decision-options">
-                    <label><input type="checkbox" value="route"><span data-en="Chat routing">问答路由</span></label>
-                    <label><input type="checkbox" value="ranking"><span data-en="Paper ranking">论文精排</span></label>
-                    <label><input type="checkbox" value="reading"><span data-en="Reading advice">阅读建议</span></label>
-                    <label><input type="checkbox" value="retrieval"><span data-en="Wiki reranking">Wiki 检索重排</span></label>
-                    <label><input type="checkbox" value="intent"><span data-en="Preference intent">偏好意图识别</span></label>
-                    <label><input type="checkbox" value="profile"><span data-en="Initial interests">冷启动画像</span></label>
-                    <label><input type="checkbox" value="drift"><span data-en="Interest shifts">兴趣漂移</span></label>
-                    <label><input type="checkbox" value="review"><span data-en="Report checks">报告证据检查</span></label>
-                    <label><input type="checkbox" value="notes"><span data-en="Note sync review">笔记同步校对</span></label>
+                <div class="pref-row" id="limitRow">
+                  <div><b data-en="Daily limit">每日推荐上限</b><small data-en="Select the number for quick options">点击数字可快速选择篇数</small></div>
+                  <div class="pref-stepper">
+                    <button type="button" id="limitLess" data-glyph="Minus" aria-label="减少篇数"></button>
+                    <button type="button" id="limitChoose"><strong id="limitDisplay"></strong><span data-en="papers">篇</span></button>
+                    <button type="button" id="limitMore" data-glyph="Plus" aria-label="增加篇数"></button>
                   </div>
-                </fieldset>
-                <p data-en="Selected tasks may send questions, topics, abstracts or note excerpts to this endpoint. Unresolved questions and errors keep the original behavior. Testing sends only a sample.">按所选功能向该接口发送问题、研究方向、论文摘要或笔记片段。无法判断或调用失败时沿用原流程。测试仅发送示例。</p>
-                <div class="button-row">
-                  <button id="testDecisionBtn" type="button" data-en="Test connection">测试连接</button>
-                  <button id="saveDecisionBtn" class="primary" type="submit" data-en="Save decision settings">保存决策设置</button>
                 </div>
-                <output id="decisionStatus" role="status"></output>
-              </form>
-            </section>
-
-            <section class="setting-card settings-source">
-              <div class="setting-card-head">
-                <span>4</span>
-                <h2>论文来源</h2>
-              </div>
-              <div class="source-settings">
-                <label><input id="settingEnableArxiv" type="checkbox" checked><span><strong>arXiv</strong><em>公开 RSS/API</em></span></label>
-                <label><input id="settingEnableSemanticScholar" type="checkbox" checked><span><strong>Semantic Scholar</strong><em id="semanticScholarAuthStatus">API Key 可选</em></span></label>
-                <label><input id="settingEnableOpenReview" type="checkbox" checked><span><strong>OpenReview</strong><em id="openReviewAuthStatus">公开优先</em></span></label>
-                <label><input id="settingEnableCustomRss" type="checkbox"><span><strong>自定义 RSS</strong><em>补充会议/期刊</em></span></label>
-              </div>
-              <div class="source-setting-row">
-                <span>arXiv 分类</span>
-                <div class="tag-cloud compact" id="settingArxivCategories"><span>cs.CL</span><span>cs.AI</span><span>cs.IR</span><span>cs.LG</span></div>
-              </div>
-              <div class="source-setting-row">
-                <span>会议源</span>
-                <div id="settingConferenceList" class="conference-source-list empty">正在加载会议源。</div>
-              </div>
-              <div class="source-auth-panel">
-                <div class="source-auth-head">
-                  <strong>会议访问方式</strong>
-                  <span id="conferenceAuthStatus">公开源优先</span>
+                <label class="pref-row" id="scoreRow">
+                  <span><b data-en="Minimum relevance">最低相关度</b><small data-en="Higher values narrow the results">数值越高，筛选越严格</small></span>
+                  <span class="pref-scale"><input id="relevanceThreshold" type="range" min="0" max="100" value="60"><output id="relevanceValue" for="relevanceThreshold">60%</output></span>
+                </label>
+                <div id="quickReports">
+                  <div id="reportOptions">
+                    <div class="pref-row" id="styleRow">
+                      <div><b data-en="Report depth">报告深度</b><small id="reportHint"></small></div>
+                      <div class="pref-segment">
+                        <button type="button" data-pref-mode="brief" data-en="Brief">简要</button>
+                        <button type="button" data-pref-mode="standard" data-en="Standard">标准</button>
+                        <button type="button" data-pref-mode="deep" data-en="Deep">深度</button>
+                      </div>
+                    </div>
+                    <label class="pref-row">
+                      <span><b data-en="Auto-archive to Wiki">自动归档至 Wiki</b><small data-en="Update your knowledge base after reading">精读后自动更新知识库</small></span>
+                      <input type="checkbox" id="wikiIngestSetting" class="pref-switch" role="switch">
+                    </label>
+                    <label class="pref-row">
+                      <span><b data-en="Sync to Feishu">同步到飞书</b><small data-en="Includes individual, batch and PDF reports">同步所有类型的精读报告</small></span>
+                      <input type="checkbox" id="writeFeishuReports" class="pref-switch" role="switch">
+                    </label>
+                  </div>
                 </div>
-                <div class="source-mode-grid">
-                  <label><input name="conferenceAccessMode" type="radio" value="public" checked><span><strong>公开聚合</strong><em>OpenReview、会议公开页面、arXiv 优先</em></span></label>
-                  <label><input name="conferenceAccessMode" type="radio" value="credential"><span><strong>本地授权</strong><em>API Key / token / cookie 文件</em></span></label>
-                  <label><input name="conferenceAccessMode" type="radio" value="manual"><span><strong>手动补充</strong><em>RSS、日程 URL、导出的论文列表</em></span></label>
-                </div>
-                <div class="source-auth-fields">
-                  <label>Semantic Scholar API Key <input id="semanticScholarApiKey" data-env-key="SEMANTIC_SCHOLAR_API_KEY" type="password" placeholder="可选：提高限流额度"></label>
-                  <label>OpenReview 用户名 <input id="openReviewUsername" data-env-key="OPENREVIEW_USERNAME" placeholder="可选：公开页面无需填写"></label>
-                  <label>OpenReview Token <input id="openReviewToken" data-env-key="OPENREVIEW_TOKEN" type="password" placeholder="可选：本地保存"></label>
-                  <label>会议 Cookie 文件 <input id="conferenceCookieFile" data-env-key="PAPERFLOW_CONFERENCE_COOKIE_FILE" placeholder="例如 C:\\paperflow\\cookies\\neurips.txt"></label>
-                </div>
-                <p class="source-auth-note">需要登录的会议源不要混在普通下拉框里；优先使用公开页面、API Key、RSS 或本地 cookie/token 文件路径，凭据只写入本机 .env。</p>
-              </div>
-              <div class="source-edit-row">
-                <input id="sourceUrlInput" placeholder="https://example.com/rss.xml">
-                <button id="addSourceUrlBtn" type="button">添加 URL</button>
-              </div>
-              <div id="customSourcesList" class="rss-stack">
-                <div><span>rss</span><strong>https://arxiv.org/rss/cs.CL</strong><button data-remove-source type="button">×</button></div>
-              </div>
-              <button class="primary mobile-save" type="button">保存设置</button>
-            </section>
-
-            <section class="setting-card profile-card settings-profile">
-              <div class="setting-card-head">
-                <span>7</span>
-                <h2>研究画像</h2>
-                <small id="profileSyncStatus">选择用户后自动加载画像</small>
-              </div>
-              <input id="profileUserId" placeholder="user_alice">
-              <input id="scholarUrl" placeholder="Google Scholar URL">
-              <input id="homepageUrl" placeholder="个人主页 URL">
-              <input id="pdfPaths" placeholder="PDF 路径，用分号分隔">
-              <div id="profileInfoGrid" class="profile-info-grid" aria-live="polite"></div>
-              <label class="checkline"><input id="resetProfile" type="checkbox"> 重置已有画像</label>
-              <button id="saveProfileBtn" class="primary" type="button">保存画像</button>
-            </section>
-
-            <section class="setting-card settings-report">
-              <div class="setting-card-head">
-                <span>5</span>
-                <h2>报告与 Wiki</h2>
-              </div>
-              <div class="segmented preference-tabs">
-                <button class="active" data-pref-mode="standard" type="button">标准</button>
-                <button data-pref-mode="deep" type="button">深度技术分析</button>
-                <button data-pref-mode="brief" type="button">简要</button>
-              </div>
-              <div class="preference-grid">
-                <label class="checkline"><input id="directWriteFeishu" type="checkbox"> 精读后写入飞书</label>
-                <label class="checkline"><input id="writeFeishuReports" type="checkbox"> 批量报告写入飞书</label>
-                <label class="checkline"><input id="directPdfWriteFeishu" type="checkbox"> PDF 精读写入飞书</label>
-                <label class="checkline"><input id="wikiIngestSetting" type="checkbox" checked> Wiki 自动增量归档</label>
-                <label class="checkline"><input id="notesGitLlmReviewSetting" type="checkbox" checked> GitHub 同步前启用 LLM 校对</label>
-              </div>
-              <button class="primary mobile-save" type="button">保存设置</button>
-            </section>
-
-            <section class="setting-card settings-storage">
-              <div class="setting-card-head">
-                <span>2</span>
-                <h2>存储与导出</h2>
-              </div>
-              <div class="storage-counters">
-                <div><span>论文</span><strong id="latestPushStat">-</strong></div>
-                <div><span>待读</span><strong id="readingQueueStat">0</strong></div>
-                <div><span>Wiki</span><strong id="wikiSettingStat">-</strong></div>
-                <div><span>缓存</span><strong id="cacheSizeStat">-</strong></div>
-              </div>
-              <div id="settingsList" class="settings-list empty">尚未加载运行目录。</div>
-              <div class="button-row">
-                <button id="saveStorageSettingsBtn" class="primary" type="button">保存设置</button>
-                <button id="exportMarkdownBtn" type="button">导出 Markdown</button>
-                <button id="exportZipBtn" type="button">导出 ZIP</button>
-              </div>
-            </section>
-
-            <section class="setting-card settings-advanced">
-              <div class="setting-card-head">
-                <span>6</span>
-                <h2>高级参数</h2>
-              </div>
-              <label class="advanced-row">每日推荐上限 <input id="dailyLimitInput" type="number" min="1" max="1000" value="30"></label>
-              <label class="advanced-row">相关性阈值 <input id="relevanceThreshold" type="range" min="0" max="100" value="60"><span id="relevanceValue">60</span></label>
-              <label class="advanced-row">HTTP Proxy <input id="proxyInput" placeholder="http://127.0.0.1:7890"></label>
-              <div class="button-row">
-                <button id="saveAdvancedSettingsBtn" class="primary" type="button">保存设置</button>
-              </div>
-            </section>
+              </section>
+              <section class="pref-block">
+                <div class="pref-head"><h2 data-glyph="LayoutGrid"><span data-en="More settings">更多设置</span></h2></div>
+                <div id="prefSections"></div>
+              </section>
+            </div>
           </div>
         </section>
       </main>
     </div>
+
+    <dialog id="settingsPanel" aria-labelledby="prefTitle">
+      <div class="pref-dialog-head">
+        <h2 id="prefTitle"></h2>
+        <button type="button" data-close-pref data-glyph="X" aria-label="关闭"></button>
+      </div>
+      <div id="prefBody">
+        <div id="guideProgress" hidden></div>
+        <section data-pane="guide" hidden><div id="guideModes" class="pref-modes"></div></section>
+        <section data-pane="review" id="guideReview" hidden></section>
+        <section data-pane="find" hidden>
+          <input id="prefQuery" type="search" autocomplete="off">
+          <div id="prefMatches"></div>
+        </section>
+        <section data-pane="limit" hidden>
+          <div class="pref-chips" id="limitChoices"></div>
+          <label class="pref-row"><span data-en="Custom (1–1000)">自定义（1–1000）</span><input id="dailyLimitInput" type="number" min="1" max="1000" value="30" required></label>
+        </section>
+        <section data-pane="help" id="modeInfo" hidden></section>
+        <section data-pane="model" class="setting-card settings-model" hidden>
+          <div id="envSettingsForm"></div>
+          <div class="button-row">
+            <button id="testLlmBtn" type="button">测试 LLM</button>
+            <button id="testEmbedBtn" type="button">测试 Embedding</button>
+          </div>
+          <small data-en="Tests use saved settings and send a sample to the provider.">测试使用已保存的配置，并向服务商发送示例。</small>
+          <output id="providerTestOutput" role="status"></output>
+        </section>
+        <section data-pane="source" class="setting-card settings-source" hidden>
+          <div class="source-settings">
+            <label><input id="settingEnableArxiv" type="checkbox" checked><span><strong>arXiv</strong><em>公开 RSS/API</em></span></label>
+            <label><input id="settingEnableSemanticScholar" type="checkbox" checked><span><strong>Semantic Scholar</strong><em id="semanticScholarAuthStatus">API Key 可选</em></span></label>
+            <label><input id="settingEnableOpenReview" type="checkbox" checked><span><strong>OpenReview</strong><em id="openReviewAuthStatus">公开优先</em></span></label>
+            <label><input id="settingEnableCustomRss" type="checkbox"><span><strong>自定义 RSS</strong><em>补充会议/期刊</em></span></label>
+          </div>
+          <div class="source-setting-row" id="defaultCategories">
+            <span>arXiv 分类</span>
+            <div class="pref-chips" id="settingArxivCategories"></div>
+          </div>
+          <details id="defaultConferences">
+            <summary><span data-en="Conferences">会议源</span><small id="conferenceCount"></small></summary>
+            <div id="settingConferenceList" class="conference-source-list empty">正在加载会议源。</div>
+          </details>
+          <div class="source-auth-panel">
+            <div class="source-auth-head">
+              <strong>会议访问方式</strong>
+              <span id="conferenceAuthStatus">公开源优先</span>
+            </div>
+            <div class="source-mode-grid">
+              <label><input name="conferenceAccessMode" type="radio" value="public" checked><span><strong>公开聚合</strong><em>OpenReview、会议公开页面、arXiv 优先</em></span></label>
+              <label><input name="conferenceAccessMode" type="radio" value="credential"><span><strong>本地授权</strong><em>API Key / token / cookie 文件</em></span></label>
+              <label><input name="conferenceAccessMode" type="radio" value="manual"><span><strong>手动补充</strong><em>RSS、日程 URL、导出的论文列表</em></span></label>
+            </div>
+            <div class="source-auth-fields">
+              <label>Semantic Scholar API Key <input id="semanticScholarApiKey" data-env-key="SEMANTIC_SCHOLAR_API_KEY" type="password" placeholder="可选：提高限流额度"></label>
+              <label>OpenReview 用户名 <input id="openReviewUsername" data-env-key="OPENREVIEW_USERNAME" placeholder="可选：公开页面无需填写"></label>
+              <label>OpenReview Token <input id="openReviewToken" data-env-key="OPENREVIEW_TOKEN" type="password" placeholder="可选：本地保存"></label>
+              <label>会议 Cookie 文件 <input id="conferenceCookieFile" data-env-key="PAPERFLOW_CONFERENCE_COOKIE_FILE" placeholder="例如 C:\\paperflow\\cookies\\neurips.txt"></label>
+            </div>
+            <p class="source-auth-note">公开源无需登录。选择本地授权后才需要填写凭据，凭据保存在本机。</p>
+          </div>
+          <div id="rssSettings">
+            <div class="source-edit-row">
+              <input aria-label="RSS URL" type="url" id="sourceUrlInput" placeholder="https://example.com/rss.xml">
+              <button id="addSourceUrlBtn" type="button">添加 URL</button>
+            </div>
+            <div id="customSourcesList" class="rss-stack"></div>
+          </div>
+        </section>
+        <section data-pane="decision" class="setting-card settings-decision" hidden>
+          <label class="pref-row"><b data-en="Enable decision model">启用决策模型</b><input id="decisionEnabled" form="decisionForm" type="checkbox" class="pref-switch" role="switch"></label>
+          <form id="decisionForm" autocomplete="off">
+            <div class="decision-fields">
+              <label><span data-en="Provider">提供商</span>
+                <select id="decisionProvider">
+                  <option value="clef">Clef / Clef-flash</option>
+                  <option value="jev">TypeSafe Jev</option>
+                  <option value="openai">OpenAI Decisions</option>
+                  <option value="systemone" data-en="Custom System One">自定义 System One</option>
+                </select>
+              </label>
+              <label><span>API Key</span><input id="decisionKey" type="password" autocomplete="new-password" placeholder="独立密钥" data-en-placeholder="Separate key"></label>
+            </div>
+            <details id="decisionEndpoint">
+              <summary data-en="Custom model and endpoint">自定义模型与接口</summary>
+              <label><span data-en="Model">模型名称</span><input id="decisionModel" spellcheck="false"></label>
+              <label><span data-en="Base URL or full endpoint">Base URL 或完整接口地址</span><input id="decisionUrl" type="url" spellcheck="false"></label>
+              <p id="decisionEndpointHint"></p>
+            </details>
+            <details>
+              <summary data-en="Threshold, timeout and paper limit">置信度、超时与候选上限</summary>
+              <div class="decision-fields numeric">
+                <label><span data-en="Min confidence">最低置信度</span><output for="decisionThreshold"></output><input id="decisionThreshold" type="range" min="0.5" max="1" step="0.01" required></label>
+                <label><span data-en="Timeout (s)">超时（秒）</span><output for="decisionTimeout"></output><input id="decisionTimeout" type="range" min="1" max="60" step="0.1" required></label>
+                <label><span data-en="Paper limit">候选论文上限</span><output for="decisionLimit"></output><input id="decisionLimit" type="range" min="1" max="32" required></label>
+              </div>
+            </details>
+            <label class="decision-fallback"><span data-en="If confidence is low">低置信度处理</span>
+              <select id="decisionFallback">
+                <option value="existing" data-en="Keep original behavior">沿用原流程</option>
+                <option value="llm" data-en="Ask the current LLM to confirm">由当前 LLM 独立复核</option>
+              </select>
+            </label>
+            <p id="decisionPrivacy" hidden data-en="Review also sends the evidence to your configured LLM. Only matching judgments are used.">复核会将相同材料发给当前 LLM，仅在两者判断一致时采纳。</p>
+            <fieldset>
+              <legend data-en="Use for">应用范围</legend>
+              <div class="decision-options">
+                <label><input type="checkbox" value="route"><span data-en="Chat routing">问答路由</span></label>
+                <label><input type="checkbox" value="ranking"><span data-en="Paper ranking">论文精排</span></label>
+                <label><input type="checkbox" value="reading"><span data-en="Reading advice">阅读建议</span></label>
+                <label><input type="checkbox" value="retrieval"><span data-en="Wiki reranking">Wiki 检索重排</span></label>
+                <label><input type="checkbox" value="intent"><span data-en="Preference intent">偏好意图识别</span></label>
+                <label><input type="checkbox" value="profile"><span data-en="Initial interests">冷启动画像</span></label>
+                <label><input type="checkbox" value="drift"><span data-en="Interest shifts">兴趣漂移</span></label>
+                <label><input type="checkbox" value="review"><span data-en="Report checks">报告证据检查</span></label>
+                <label><input type="checkbox" value="notes"><span data-en="Note sync review">笔记同步校对</span></label>
+              </div>
+            </fieldset>
+            <p data-en="Selected tasks may send questions, topics, abstracts or note excerpts to this endpoint. Unresolved questions and errors keep the original behavior. Testing sends only a sample.">按所选功能向该接口发送问题、研究方向、论文摘要或笔记片段。无法判断或调用失败时沿用原流程。测试仅发送示例。</p>
+            <div class="button-row">
+              <button id="testDecisionBtn" type="button" data-en="Test connection">测试连接</button>
+            </div>
+            <output id="decisionStatus" role="status"></output>
+          </form>
+        </section>
+        <section data-pane="profile" class="setting-card profile-card settings-profile" hidden>
+          <small id="profileSyncStatus"></small>
+          <div id="profileInfoGrid" class="profile-info-grid" aria-live="polite"></div>
+          <details>
+            <summary data-en="Profile ID and source material">画像 ID 与研究材料</summary>
+            <label><span data-en="Profile ID">画像 ID</span><input id="profileUserId"></label>
+            <label>Google Scholar URL<input id="scholarUrl"></label>
+            <label><span data-en="Homepage URL">个人主页 URL</span><input id="homepageUrl"></label>
+            <label><span data-en="Local PDF paths">本机 PDF 路径</span><input id="pdfPaths"></label>
+          </details>
+          <details>
+            <summary data-en="Rebuild profile">重建画像</summary>
+            <label class="checkline"><input id="resetProfile" type="checkbox"> 重置已有画像</label>
+          </details>
+        </section>
+        <section data-pane="report" class="setting-card settings-report" hidden>
+          <div id="reportDetail"></div>
+          <label class="pref-row"><b id="reviewNotesLabel"></b><input id="notesGitLlmReviewSetting" type="checkbox" role="switch" class="pref-switch"></label>
+        </section>
+        <section data-pane="storage" class="setting-card settings-storage" hidden>
+          <div class="storage-counters">
+            <div><span>论文</span><strong id="latestPushStat">-</strong></div>
+            <div><span>待读</span><strong id="readingQueueStat">0</strong></div>
+            <div><span>Wiki</span><strong id="wikiSettingStat">-</strong></div>
+            <div><span>缓存</span><strong id="cacheSizeStat">-</strong></div>
+          </div>
+          <div id="settingsList" class="settings-list empty">尚未加载运行目录。</div>
+          <div class="button-row">
+            <button id="exportMarkdownBtn" type="button">导出 Markdown</button>
+            <button id="exportZipBtn" type="button">导出 ZIP</button>
+          </div>
+        </section>
+        <section data-pane="advanced" class="setting-card settings-advanced" hidden>
+          <div class="pref-row"><b data-en="Concurrency">并发请求</b>
+            <div class="pref-scale"><input id="maxConcurrencyInput" type="range" min="1" max="10" value="5" aria-label="并发请求"><output for="maxConcurrencyInput"></output></div>
+          </div>
+          <label class="pref-row"><b data-en="Reading timeout">精读模型超时</b>
+            <select id="readingTimeout" data-env-key="READING_REPORT_LLM_TIMEOUT"></select>
+          </label>
+          <div id="fallbackOptions"></div>
+          <details id="proxySettings">
+            <summary data-en="Network proxy">网络代理</summary>
+            <label class="pref-row"><span data-en="Use proxy">启用代理</span><input type="checkbox" id="proxyEnabled" class="pref-switch" role="switch"></label>
+            <label id="proxyField">HTTP / HTTPS<input id="proxyInput" placeholder="http://127.0.0.1:7890"></label>
+          </details>
+          <button type="button" id="openDecision" class="pref-link"></button>
+        </section>
+      </div>
+      <output id="prefMessage" role="status"></output>
+      <div class="pref-footer">
+        <button type="button" id="guideBack" hidden data-en="Previous">上一步</button>
+        <button type="button" data-close-pref data-en="Cancel">取消</button>
+        <button type="button" class="primary" id="guideNext" hidden></button>
+        <button id="saveSettingsBtn" class="primary" type="button">保存设置</button>
+        <button id="saveStorageSettingsBtn" class="primary" type="button">保存设置</button>
+        <button id="saveAdvancedSettingsBtn" class="primary" type="button">保存设置</button>
+        <button id="saveProfileBtn" class="primary" type="button">保存画像</button>
+        <button id="saveDecisionBtn" class="primary" type="submit" form="decisionForm" data-en="Save decision settings">保存决策设置</button>
+      </div>
+    </dialog>
 
     <sl-drawer id="sourceDrawer" label="论文来源">
       <div class="source-config">
@@ -574,6 +631,8 @@
     <div id="shortcutHelp" class="shortcut-overlay" hidden></div>
 
     <script src="assets/components.js"></script>
+    <script src="model-catalog.js"></script>
+    <script src="settings.js"></script>
     <script src="desktop.js"></script>
   </body>
 </html>

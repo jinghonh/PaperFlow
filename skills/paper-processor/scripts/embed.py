@@ -4,6 +4,7 @@ Paper Processor: Text cleaning, keyword extraction, embedding generation
 """
 
 import re
+import sys
 import hashlib
 import json
 from typing import List, Dict
@@ -12,7 +13,11 @@ from pathlib import Path
 # OpenAI Embedding (optional)
 try:
     from openai import OpenAI
-    client = OpenAI()
+    if __package__ in (None, ""):
+        sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+    from paperflow.providers.config import provider_base_url
+
+    client = OpenAI(base_url=provider_base_url("openai"))
     HAS_OPENAI = True
 except ImportError:
     client = None

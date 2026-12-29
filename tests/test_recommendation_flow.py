@@ -567,3 +567,67 @@ def test_no_previous_push_cannot_create_fabricated_feedback(app):
     result = coordinator.handle_feedback("1")
     assert result["status"] == "error"
     assert app.db_ops.get_profile("alice") == _profile("alice")
+
+
+def test_direct_background_task_progress_dedup_and_regeneration(app, monkeypatch, tmp_path):
+    from threading import Event
+    from deployments.desktop import server
+
+    agent = app.reading_agent
+    monkeypatch.setattr(app, "_READING_TASKS", {})
+    monkeypatch.setenv("PAPERFLOW_DAILY_NOTE_EXPORT", "false")
+    monkeypatch.setattr(agent, "_enrich_paper_for_reading_report_compat", lambda p, **kw: (p, None, None))
+    monkeypatch.setattr(agent, "build_heuristic_report_payload", lambda *a, **kw: {
+        "generation_provider": "heuristic", "generation_model": "PaperFlow template",
+        "one_sentence_summary": "extract", "recommendation_label": "按需阅读",
+    })
+    entered, release = Event(), Event()
+    def delayed(*args, **kw):
+        entered.set()
+        assert release.wait(5)
+        return None
+    monkeypatch.setattr(agent, "_synthesize_report_with_llm", delayed)
+    pdf = tmp_path / "input.pdf"
+    pdf.write_bytes(b"%PDF")
+    body = {"user_id": "alice", "pdf_path": str(pdf), "background": True, "write_feishu": False}
+    def finish(task):
+        task_id = task["task_id"]
+        app._READING_TASKS[task_id]["thread"].join(timeout=10)
+        return app.get_reading_reports_task(task_id)["task"]
+
+    start = server.POST_ROUTES["/api/read/pdf"]({}, body)["task"]
+    try:
+        assert entered.wait(5)
+        current = app.get_reading_reports_task("", "alice")["task"]
+        assert current["progress_phase"] == "generating"
+        assert app.get_reading_reports_task(start["task_id"], "bob")["task"] is None
+        assert server.POST_ROUTES["/api/read/pdf"]({}, body)["task"]["task_id"] == start["task_id"]
+    finally:
+        release.set()
+    result = finish(start)
+    assert result["template_count"] == 1
+    rid = result["completed_docs"][0]["report_id"]
+    report = app.get_report_content(rid)["report"]
+    assert report["generation_status"] == "template"
+    assert app.list_reports("alice")["reports"][0]["generation_status"] == "template"
+    assert not agent._is_report_record_current({"metadata":report["metadata"]})
+    path = Path(report["report_path"])
+    before = path.read_bytes()
+    regen = server.POST_ROUTES["/api/read/regenerate"]
+    with pytest.raises(ValueError):
+        regen({}, {"user_id":"bob", "report_id":rid})
+    request = {"user_id":"alice", "report_id":rid, "write_feishu":False}
+    monkeypatch.setattr(agent, "_lookup_existing_pdf_report", _offline)
+    monkeypatch.setattr(agent, "get_existing_reading_reports_for_papers", _offline)
+    failed = finish(regen({}, request)["task"])
+    assert failed["status"] == "failed" and path.read_bytes() == before
+    monkeypatch.setattr(agent, "_synthesize_report_with_llm", lambda *a, **kw: {
+        "generation_provider":"openai-compatible", "generation_model":"gpt-4o",
+        "one_sentence_summary":"new summary", "used_fallback_model":True,
+    })
+    regenerated = finish(regen({}, request)["task"])
+    assert regenerated["fallback_count"] == 1
+    assert regenerated["completed_docs"][0]["report_id"] == rid
+    assert app.get_report_content(rid)["report"]["generation_status"] == "fallback"
+    assert len(app.list_reports("alice")["reports"]) == 1
+    assert next((path.parent / ".paperflow-backups").glob("*.bak")).read_bytes() == before

@@ -527,3 +527,41 @@ body.chat-view .topbar {min-height:92px;padding-block:12px;margin-bottom:14px}
   body.chat-view .chat-main {height:max(190px,calc(100dvh - 170px))}
 }
 @keyframes tray-in {from{transform:translateY(18px);opacity:0}to{transform:none;opacity:1}}
+
+/* Report provenance and background reading */
+#prefBody #readingTimeout {width:auto;max-width:52%}
+.reading-progress {
+  display:grid;gap:10px;background:var(--surface);border:1px solid var(--line);border-radius:15px;
+  padding:16px 21px;margin-bottom:16px;box-shadow:var(--shadow-soft)
+}
+.reading-phase {display:flex;align-items:center;justify-content:space-between;gap:5px 14px;flex-wrap:wrap;color:var(--blue)}
+.reading-source,.reading-phase small {font-size:13px;color:var(--muted);overflow-wrap:anywhere}
+.reading-track {display:flex;align-items:center;gap:5px}
+.reading-track span {flex:1;background:var(--line);border-radius:5px;height:5px}
+.reading-track .done {background:var(--blue)}
+.reading-track .current {background:var(--green)}
+@media (prefers-reduced-motion:no-preference) {
+  .reading-track .current {animation:readingPulse 1.1s ease-in-out infinite alternate}
+  @keyframes readingPulse {to {opacity:.35}}
+}
+#reportQuality {
+  display:flex;align-items:center;gap:8px 12px;flex-wrap:wrap;padding:10px 14px;
+  background:var(--surface-soft);border:1px solid var(--line);border-radius:11px;margin:15px 0
+}
+#reportExplanation {flex:1;min-width:120px;font-size:13px;overflow-wrap:anywhere;color:var(--muted)}
+#reportBadge,.report-kind {display:inline-block;border-radius:6px;padding:3px 7px;font-size:12px;font-weight:630;color:var(--blue);background:var(--blue-soft)}
+#reportQuality[data-quality=template] {background:var(--orange-soft)}
+#reportQuality[data-quality=template] #reportBadge,.report-kind[data-quality=template] {background:var(--orange-soft);color:var(--orange)}
+#reportQuality[data-quality=template] #reportExplanation {color:var(--orange)}
+#regenerateReport {display:inline-flex;align-items:center;justify-content:center;gap:6px;border-radius:9px;min-height:35px;font-size:13px;color:var(--blue)}
+@media(max-width:1023px) {
+  #reports:not(.reading) #reportQuality {display:none}
+  #regenerateReport {min-height:42px}
+}
+@media(max-width:540px) {
+  .reading-progress {padding:13px}
+  #reportQuality {padding:10px;gap:8px}
+  #reportExplanation {order:3;flex-basis:100%}
+  #regenerateReport {margin-left:auto}
+}
+#importPanel[inert] {opacity:.55}

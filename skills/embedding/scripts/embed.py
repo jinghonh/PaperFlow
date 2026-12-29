@@ -24,6 +24,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import requests
 
 from paperflow.providers import build_embedding_provider, load_provider_config
+from paperflow.providers.config import provider_base_url
 
 try:
     from dotenv import load_dotenv
@@ -108,12 +109,12 @@ def _get_openai_api_key(provider_hint: Optional[str] = None) -> str:
     return _get_first_env_value("OPENAI_API_KEY", "DASHSCOPE_API_KEY")
 
 
-def _get_openai_base_url(provider_hint: Optional[str] = None) -> Optional[str]:
+def _get_openai_base_url(provider_hint: Optional[str] = None) -> str:
     if _should_prefer_dashscope_credentials(provider_hint):
         base_url = _get_first_env_value("DASHSCOPE_BASE_URL", "OPENAI_BASE_URL")
     else:
         base_url = _get_first_env_value("OPENAI_BASE_URL", "DASHSCOPE_BASE_URL")
-    return base_url or None
+    return provider_base_url("openai", base_url)
 
 
 def _get_openai_timeout(provider_hint: Optional[str] = None) -> float:

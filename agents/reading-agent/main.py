@@ -27,7 +27,7 @@ from uuid import uuid4
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from html import unescape
 from datetime import datetime
-from typing import Dict, Iterable, List, Optional, Any, Tuple
+from typing import Callable, Dict, Iterable, List, Optional, Any, Tuple
 from pathlib import Path
 from urllib.parse import quote, urljoin, urlparse
 
@@ -1374,7 +1374,7 @@ def _build_reused_doc_entry(
         "doc_token": _clean_text(report_record.get("doc_token")) or None,
         "report_path": _clean_text((report_record.get("metadata") or {}).get("report_path")) or None,
         "pdf_path": _clean_text((report_record.get("metadata") or {}).get("pdf_path")) or None,
-        "report_payload": None,
+        "report_payload": dict(report_record.get("metadata") or {}),
         "reused": True,
         "created_at": report_record.get("timestamp"),
     }
@@ -1386,7 +1386,9 @@ def _is_report_record_current(report_record: Optional[Dict[str, Any]]) -> bool:
     metadata = report_record.get("metadata") or {}
     if not isinstance(metadata, dict):
         return False
-    return _clean_text(metadata.get("report_version")) == READING_REPORT_OUTPUT_VERSION
+    if _clean_text(metadata.get("report_version")) != READING_REPORT_OUTPUT_VERSION:
+        return False
+    return _clean_text(metadata.get("generation_provider")) not in {"", "heuristic", "paperflow", "mock"}
 
 
 def _report_record_matches_language(report_record: Optional[Dict[str, Any]], response_language: str) -> bool:
@@ -2653,6 +2655,7 @@ def _save_reading_report_markdown(
     report_payload: Dict[str, Any],
     doc_url: Optional[str] = None,
     doc_token: Optional[str] = None,
+    replace_path: Optional[Path] = None,
 ) -> str:
     target_dir = _resolve_configured_dir(
         "PAPERFLOW_READING_REPORTS_DIR",
@@ -2670,6 +2673,9 @@ def _save_reading_report_markdown(
     stem = stem.encode("utf-8")[:200].decode("utf-8", errors="ignore")
     suffix = "" if obsidian_report else " - reading-report"
     report_path = target_dir / f"{stem} - {key}{suffix}.md"
+    if replace_path is not None:
+        report_path = replace_path
+        obsidian_report = report_path.parent.name.startswith("Deep Reading - ")
     daily_note_path = _obsidian_daily_note_path(report_path, paper) if obsidian_report else None
     metadata = {
         "user_id": user_id,
@@ -2686,6 +2692,9 @@ def _save_reading_report_markdown(
         "doc_token": doc_token,
         "generation_provider": report_payload.get("generation_provider"),
         "generation_model": report_payload.get("generation_model"),
+        "used_fallback_model": bool(report_payload.get("used_fallback_model")),
+        "report_revision": uuid4().hex,
+        "report_style": report_payload.get("report_style"),
         "response_language": report_payload.get("response_language"),
         "report_version": READING_REPORT_OUTPUT_VERSION,
         "daily_note_path": str(daily_note_path) if daily_note_path else None,
@@ -4331,6 +4340,7 @@ def _merge_report_payload(base: Dict[str, Any], llm_payload: Optional[Dict[str, 
     if recommendation_label:
         merged["recommendation_label"] = recommendation_label
 
+    merged["used_fallback_model"] = bool(llm_payload.get("used_fallback_model"))
     for key in ("generation_provider", "generation_model"):
         value = _clean_text(llm_payload.get(key))
         if value:
@@ -4816,7 +4826,14 @@ def create_reading_report(
     feishu_user_id: Optional[str] = None,
     chat_id: Optional[str] = None,
     request_metadata: Optional[Dict[str, Any]] = None,
+    on_progress: Optional[Callable[[int, str], None]] = None,
+    regenerate: bool = False,
+    replace_path: Optional[Path] = None,
 ) -> List[Dict[str, Any]]:
+    def progress(index: int, phase: str) -> None:
+        if on_progress:
+            on_progress(index, phase)
+
     print(f"Creating reading reports for user: {user_id}")
     print(f"Selected papers: {paper_ids}")
 
@@ -4834,6 +4851,8 @@ def create_reading_report(
     profile = ensure_profile_schema(profile)
 
     selected_papers = resolve_selected_papers(paper_ids, papers)
+    if replace_path is not None and (not regenerate or len(selected_papers) != 1):
+        raise ValueError("Only a single report can be regenerated in place.")
     if not selected_papers:
         print("No valid papers selected")
         if send_to_feishu and target_id:
@@ -4847,7 +4866,7 @@ def create_reading_report(
     # 1. If this request comes from a specific uploaded PDF, reuse the existing
     # report when the same source key has already been processed successfully.
     existing_pdf_doc = None
-    if request_metadata.get("report_source_type") and request_metadata.get("report_source_key"):
+    if not regenerate and request_metadata.get("report_source_type") and request_metadata.get("report_source_key"):
         existing_pdf_doc = _lookup_existing_pdf_report(user_id, request_metadata, selected_papers[0])
         if existing_pdf_doc:
             print(
@@ -4876,7 +4895,7 @@ def create_reading_report(
         except (TypeError, ValueError):
             continue
 
-    if selected_paper_ids:
+    if selected_paper_ids and not regenerate:
         existing_reports_by_paper_id = get_existing_reading_reports_for_papers(user_id, selected_paper_ids)
 
     prepared_docs: List[Optional[Dict[str, Any]]] = [None] * len(selected_papers)
@@ -4927,10 +4946,12 @@ def create_reading_report(
                 f"\n[{display_index}/{len(pending_entries)}] Processing: "
                 f"{str(raw_paper.get('title', 'Unknown'))[:60]}"
             )
+            progress(target_index, "parsing")
             enriched_paper, parsed_pdf, pdf_error = _enrich_paper_for_reading_report_compat(
                 raw_paper,
                 user_id=user_id,
             )
+            progress(target_index, "evidence")
             heuristic_payload = build_heuristic_report_payload(
                 enriched_paper,
                 profile,
@@ -4938,6 +4959,7 @@ def create_reading_report(
                 pdf_error=pdf_error,
                 response_language=response_language,
             )
+            progress(target_index, "generating")
             llm_payload = _synthesize_report_with_llm(
                 enriched_paper,
                 profile,
@@ -4946,6 +4968,9 @@ def create_reading_report(
                 response_language=response_language,
             )
             report_payload = _merge_report_payload(heuristic_payload, llm_payload)
+            if regenerate and report_payload.get("generation_provider") in {"heuristic", "mock", None, ""}:
+                # Do not overwrite the previous file or its Wiki entries with a failed retry.
+                raise RuntimeError("AI regeneration failed. The previous report has been preserved.")
             proposed_label = report_payload.get("recommendation_label")
             report_payload["recommendation_label"] = calibrate_recommendation_label(
                 enriched_paper,
@@ -4984,6 +5009,8 @@ def create_reading_report(
                 "doc_title": doc_title,
             }
         except Exception as exc:
+            if regenerate:
+                raise
             print(f"  Error creating reading report: {exc}")
             return {"target_index": target_index, "error": str(exc)}
 
@@ -5018,6 +5045,7 @@ def create_reading_report(
         doc_title = result["doc_title"]
 
         try:
+            progress(target_index, "saving")
             doc_info: Dict[str, Any] = {"title": doc_title, "local_only": True}
             doc_url = None
             doc_token = None
@@ -5043,7 +5071,9 @@ def create_reading_report(
                 report_payload=report_payload,
                 doc_url=doc_url,
                 doc_token=doc_token,
+                replace_path=replace_path,
             )
+            progress(target_index, "archiving")
             wiki_ingest_info = ingest_reading_report_to_wiki(
                 user_id=user_id,
                 paper=enriched_paper,
@@ -5068,6 +5098,7 @@ def create_reading_report(
             if feishu_error:
                 created_doc["feishu_error"] = feishu_error
             prepared_docs[target_index] = created_doc
+            progress(target_index, "saved")
 
             behavior_metadata = {
                 "arxiv_id": enriched_paper.get("arxiv_id"),
@@ -5078,6 +5109,9 @@ def create_reading_report(
                 "report_path": report_path,
                 "pdf_path": enriched_paper.get("pdf_path"),
                 "analysis_source": report_payload.get("analysis_source"),
+                "generation_provider": report_payload.get("generation_provider"),
+                "generation_model": report_payload.get("generation_model"),
+                "used_fallback_model": bool(report_payload.get("used_fallback_model")),
                 "report_version": READING_REPORT_OUTPUT_VERSION,
                 "report_style": report_style,
                 "response_language": response_language,

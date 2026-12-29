@@ -14,7 +14,7 @@ from typing import Iterable, List, Optional, Protocol
 
 import requests
 
-from .config import ProviderConfig, load_provider_config
+from .config import ProviderConfig, load_provider_config, provider_base_url
 
 
 class EmbeddingProvider(Protocol):
@@ -63,7 +63,7 @@ class OpenAIEmbedding:
 
         self.model = model
         self.dimensions = dimensions
-        self._client = OpenAI(api_key=api_key, base_url=base_url, timeout=timeout)
+        self._client = OpenAI(api_key=api_key, base_url=provider_base_url("openai", base_url), timeout=timeout)
 
     def embed(self, text: str) -> List[float]:
         return self.embed_batch([text])[0]
@@ -106,7 +106,7 @@ class OllamaEmbedding:
     def __init__(self, model: str, dimensions: int, base_url: str = "http://localhost:11434", timeout: float = 60.0) -> None:
         self.model = model
         self.dimensions = dimensions
-        self._base_url = base_url.rstrip("/")
+        self._base_url = provider_base_url("ollama", base_url).rstrip("/")
         self._timeout = timeout
 
     def embed(self, text: str) -> List[float]:
