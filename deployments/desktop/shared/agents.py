@@ -26,7 +26,8 @@ from uuid import uuid4
 
 import yaml
 
-from paperflow.providers import build_llm_provider
+from paperflow import decisions
+from paperflow.providers import build_llm_provider, decision
 from paperflow import env as shared_env
 from paperflow import roles as role_utils
 from paperflow import runtime
@@ -62,6 +63,7 @@ def _normalize_response_language(value: Any = None) -> str:
 
 
 EDITABLE_ENV_KEYS = [
+    *decision.KEYS,
     "PAPERFLOW_LLM_PROVIDER",
     "PAPERFLOW_LLM_MODEL",
     "PAPERFLOW_FALLBACK_LLM_MODEL",
@@ -1024,6 +1026,8 @@ def _merge_env_file(updates: Dict[str, str]) -> None:
         next_lines.append(f"{key}={_serialize_env_value(updates[key])}")
 
     ENV_PATH.parent.mkdir(parents=True, exist_ok=True)
+    if not ENV_PATH.exists():
+        ENV_PATH.touch(mode=0o600)
     ENV_PATH.write_text("\n".join(next_lines).rstrip() + "\n", encoding="utf-8")
     # Some filesystems round timestamps, so same-size saves can share an mtime.
     global _ENV_FILE_CACHE
@@ -1031,7 +1035,35 @@ def _merge_env_file(updates: Dict[str, str]) -> None:
         _ENV_FILE_CACHE = None
 
 
+def _decision_settings(updates: Dict[str, Any]) -> decision.DecisionConfig:
+    # Never forward an existing masked key to a new destination, even for a test.
+    saved = _read_env_file()
+    current = {k: saved.get(k, os.environ.get(k, "")) for k in decision.KEYS}
+    changes = {k: str(v).strip() for k, v in updates.items() if k in decision.KEYS and v != "***"}
+    if any(any(c in value for c in ("\n", "\r", "\x00")) for value in changes.values()):
+        raise ValueError("Decision settings must be single-line values.")
+    cfg = decision.load_decision_config({**current, **changes})
+    if cfg.enabled:
+        cfg.validate()
+    elif cfg.base_url:
+        _ = cfg.endpoint
+    if cfg.api_key and "PAPERFLOW_DECISION_API_KEY" not in changes:
+        previous = decision.load_decision_config({
+            **current, **changes,
+            "PAPERFLOW_DECISION_PROVIDER": current["PAPERFLOW_DECISION_PROVIDER"],
+            "PAPERFLOW_DECISION_BASE_URL": current["PAPERFLOW_DECISION_BASE_URL"],
+        })
+        if cfg.provider != previous.provider or cfg.endpoint != previous.endpoint:
+            raise ValueError("Re-enter or clear the decision API key when changing the provider or URL.")
+    return cfg
+
+
 def save_settings(values: Dict[str, Any]) -> Dict[str, Any]:
+    with decision.settings_lock:
+        return _save_settings(values)
+
+
+def _save_settings(values: Dict[str, Any]) -> Dict[str, Any]:
     updates: Dict[str, str] = {}
     for key, value in (values or {}).items():
         normalized_key = str(key or "").strip()
@@ -1045,6 +1077,8 @@ def save_settings(values: Dict[str, Any]) -> Dict[str, Any]:
     if not updates:
         return settings()
 
+    if any(k in decision.KEYS for k in updates):
+        _decision_settings(updates)
     _merge_env_file(updates)
     if "PAPERFLOW_NOTES_ROOT_DIR" in updates:
         for legacy_key in (
@@ -1347,9 +1381,21 @@ def _configured_daily_sources(
     }
 
 
-def test_provider(kind: str) -> Dict[str, Any]:
+def test_provider(kind: str, values: Optional[dict] = None) -> Dict[str, Any]:
     """Run an opt-in provider smoke test for the settings page."""
     normalized = (kind or "").strip().lower()
+    if normalized == "decision":
+        with decision.settings_lock:
+            config = _decision_settings(values or {})
+        answers = decision.DecisionProvider(config).evaluate(
+            {"text": "This is a paper about machine learning."},
+            {"topic": decision.Question("Which topic is mentioned?", {"ml": "Machine learning", "art": "Fine art"})},
+        )
+        if "topic" not in answers:
+            raise ValueError("Decision provider refused the test or returned an invalid answer.")
+        answer = answers["topic"]
+        return {"kind": normalized, "ok": True, "provider": config.provider, "model": config.model,
+                "choice": answer.value, "confidence": answer.confidence, "probabilities": answer.probabilities}
     if normalized == "llm":
         from paperflow.providers import build_llm_provider
 
@@ -1381,7 +1427,7 @@ def test_provider(kind: str) -> Dict[str, Any]:
             "model": getattr(provider, "model", "unknown"),
             "dimensions": len(vector),
         }
-    raise ValueError("kind must be 'llm' or 'embedding'")
+    raise ValueError("kind must be llm, embedding or decision")
 
 
 def _export_root() -> Path:
@@ -1635,6 +1681,15 @@ def _notes_llm_sync_review(
             "summary": "LLM review is disabled." if language == "en" else "LLM 校对已关闭。",
         }
     try:
+        if decision.build_decision_provider("notes"):
+            risk = decisions.notes_review(_git_output(["diff", "--cached", "--", "*.md"], repo_dir))
+            if risk is not None:
+                if risk > 0.5:
+                    summary = "Possible loss of note content." if language == "en" else "笔记可能存在内容丢失。"
+                else:
+                    summary = "No obvious loss in the excerpt." if language == "en" else "片段中未发现明显内容丢失。"
+                return {"enabled": True, "reviewed": True, "provider": "decision",
+                        "loss_probability": risk, "summary": summary}
         provider = build_llm_provider()
         if getattr(provider, "name", "") == "mock":
             return {
@@ -4399,6 +4454,9 @@ def _question_route(question: str, scope: str, resolved_mentions: List[Dict[str,
         return "wiki", "explicit_mention"
     if normalized_scope in {"recent", "profile"}:
         return "wiki", f"scope_{normalized_scope}"
+    route = decisions.route(question)
+    if route:
+        return ("direct" if route == "direct" else "wiki"), "decision_" + route
     if any(term in normalized_question for term in _LOCAL_WIKI_TERMS):
         return "wiki", "local_research_context"
     if normalized_question.startswith(_DIRECT_STARTERS):
@@ -4945,7 +5003,7 @@ def wiki_ask(
             question=cleaned_question,
             resolved_nodes=resolved_nodes,
             limit=safe_limit,
-            scope=normalized_scope,
+            scope="recent" if routing_reason == "decision_recent" else normalized_scope,
         )
         result = wiki_answer.answer_question(
             user_id,
@@ -5061,7 +5119,7 @@ def wiki_ask_stream(
         question=cleaned_question,
         resolved_nodes=resolved_nodes,
         limit=safe_limit,
-        scope=normalized_scope,
+        scope="recent" if routing_reason == "decision_recent" else normalized_scope,
     )
     for event in wiki_answer.answer_question_stream(
         user_id,

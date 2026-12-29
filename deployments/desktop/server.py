@@ -130,7 +130,7 @@ def _api_source_options(_query_params: Dict[str, Any], _body: Dict[str, Any]) ->
 
 
 def _api_provider_test(_query_params: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any]:
-    return agents.test_provider(str(body.get("kind") or ""))
+    return agents.test_provider(str(body.get("kind") or ""), values=body.get("values") or {})
 
 
 def _api_users(_query_params: Dict[str, Any], _body: Dict[str, Any]) -> Dict[str, Any]:

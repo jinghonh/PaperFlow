@@ -9,10 +9,14 @@ models (Ollama, sentence-transformers) without touching call sites.
 from __future__ import annotations
 
 from .config import ProviderConfig, load_provider_config
+from .decision import DecisionProvider, build_decision_provider, load_decision_config
 from .embedding import EmbeddingProvider, HashEmbedding, build_embedding_provider
 from .llm import LLMProvider, LLMResponse, MockLLM, build_llm_provider
 
 __all__ = [
+    "DecisionProvider",
+    "build_decision_provider",
+    "load_decision_config",
     "EmbeddingProvider",
     "HashEmbedding",
     "LLMProvider",

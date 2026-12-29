@@ -1,0 +1,221 @@
+/* The same three radio buttons work in the rail and in the mobile profile menu. */
+.theme-picker {
+  grid-column: 1 / -1;
+  position: relative;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  font-size: 12px;
+}
+.theme-picker legend { padding: 0 0 8px; }
+#themeChoice { position: absolute; right: 0; top: -25px; color: var(--text); }
+.theme-options {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface-soft);
+}
+.theme-options label { position: relative; display: block; cursor: pointer; }
+.theme-options input { position: absolute; inset: 0; opacity: 0; cursor: pointer; height: 100%; margin: 0; }
+.theme-options span {
+  display: grid;
+  place-items: center;
+  min-height: 34px;
+  border-radius: 9px;
+  color: var(--muted);
+  transition: color .18s, background-color .18s;
+}
+.theme-options label:hover span { color: var(--text); }
+.theme-options input:checked + span { background: var(--blue); color: var(--on-accent, white); }
+.theme-options input:focus-visible + span { outline: 2px solid var(--blue); outline-offset: 2px; }
+.theme-options input:checked + span svg { stroke-width: 2.2; }
+@media (max-width: 1023px), (pointer: coarse) {
+  .theme-options span { min-height: 44px; }
+}
+
+/* Ink, jade and amber. The resolved theme also selects Shoelace's dark palette. */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #111b1b;
+  --surface: #1a2726;
+  --surface-soft: #202f2e;
+  --raised: #263835;
+  --subtle: var(--muted);
+  --panel: var(--surface);
+  --field: #14211f;
+  --line: #354743;
+  --line-strong: #556c64;
+  --text: #edf1e8;
+  --secondary: #cedcd4;
+  --muted: #aec1b8;
+  --muted-2: #9bb2a9;
+  --blue: #91d7b5;
+  --blue-600: #ace7c9;
+  --blue-soft: #253f36;
+  --on-accent: #0c2b21;
+  --rust: #f5b286;
+  --green: #95dfae;
+  --green-soft: #1d3b30;
+  --red: #ffac9a;
+  --red-soft: #462c2a;
+  --orange: #f9c77d;
+  --orange-soft: #413524;
+  --shadow: 0 12px 32px #0003;
+  --shadow-soft: 0 3px 12px #0002;
+  --sl-panel-background-color: var(--surface);
+  --sl-color-neutral-700: var(--secondary);
+  --sl-color-neutral-900: var(--text);
+  --sl-color-neutral-1000: var(--text);
+  --sl-overlay-background-color: #050c0b9e;
+  scrollbar-color: var(--line-strong) var(--bg);
+}
+@media (prefers-contrast: more) {
+  :root[data-theme="dark"] {
+    --line: #748e86;
+    --line-strong: #99b3a9;
+    --muted: #d3e1d9;
+    --muted-2: var(--muted);
+  }
+}
+.sl-theme-dark ::selection { background: #3a685b; color: white; }
+.sl-theme-dark input::placeholder, .sl-theme-dark textarea::placeholder { color: var(--muted-2); opacity: 1; }
+.sl-theme-dark :is(input, select, textarea):not([type=radio],[type=checkbox],[type=range]) {
+  background-color: var(--field);
+  color: var(--text);
+  border-color: var(--line-strong);
+}
+.sl-theme-dark :is(input,select,textarea):focus-visible { box-shadow: 0 0 0 2px var(--blue); }
+.sl-theme-dark :is(button:disabled,.primary:disabled:not(.is-busy,.loading),input:disabled) {
+  color: var(--muted-2);
+  background-color: var(--surface-soft);
+  border-color: var(--line);
+}
+.sl-theme-dark .primary.is-busy:disabled { background: var(--blue); color: var(--on-accent); }
+.sl-theme-dark .primary.loading { color: var(--orange); background: var(--orange-soft); border-color: #846538; }
+.sl-theme-dark .rail { background: #14201f; }
+.sl-theme-dark .rail-item { color: var(--secondary); }
+.sl-theme-dark .rail-item:hover { background: var(--raised); }
+.sl-theme-dark .rail-item.active { color: var(--on-accent); background: transparent; }
+.sl-theme-dark .language-picker { border-color: var(--line); }
+.sl-theme-dark #refreshUsersBtn { background: var(--surface-soft); }
+.sl-theme-dark .status-pill::before { background: var(--green); }
+.sl-theme-dark .topbar { background: #1d3435; }
+.sl-theme-dark .landscape {
+  background-image:
+    linear-gradient(90deg,#172c2d 0%,#172c2de8 17%,#172c2d3b 50%,transparent 74%),
+    linear-gradient(172deg,#34495d 16%,#688690 53%,#a5bcb5 85%),
+    url(assets/ridge.webp);
+  background-blend-mode: normal, multiply, normal;
+  background-position: center, center, center 51%;
+  background-size: auto, auto, cover;
+}
+.sl-theme-dark #batchDetails { color: var(--secondary); }
+.sl-theme-dark #batchDetails:hover { color: var(--rust); }
+.sl-theme-dark .triage-controls button:hover:not(:disabled) { background: var(--raised); }
+.sl-theme-dark .triage-progress::after { background-color: var(--line); }
+.sl-theme-dark .submit-bar { border-color: var(--line-strong); background: #1c2b29f7; box-shadow: var(--shadow); }
+.sl-theme-dark .abstract-toggle { color: var(--secondary); }
+.sl-theme-dark .abstract-toggle:hover, .sl-theme-dark .abstract-toggle[aria-expanded=true] { color: var(--blue); }
+.sl-theme-dark .score sl-progress-ring { --track-color: var(--line); --indicator-color: var(--blue); }
+.sl-theme-dark .paper-tags span { background: var(--blue-soft); }
+.sl-theme-dark .paper-card:hover { border-color: var(--line-strong); }
+.sl-theme-dark .paper-card.keyboard-focus { border-color: var(--blue); }
+.sl-theme-dark .paper-card[data-disposition] {
+  border-color: var(--mark-border);
+  background: linear-gradient(100deg,var(--mark-bg),var(--surface) 75%);
+}
+.sl-theme-dark .paper-card[data-disposition=read] { --mark-border: #588a73; --mark-bg: var(--green-soft); }
+.sl-theme-dark .paper-card[data-disposition=skip] { --mark-border: #995e53; --mark-bg: var(--red-soft); }
+.sl-theme-dark .paper-card[data-disposition=later] { --mark-border: #8f6d3e; --mark-bg: var(--orange-soft); }
+.sl-theme-dark .paper-actions button[data-action=read]:not(.active,.loading) { background: var(--blue-soft); border-color: #416554; }
+.sl-theme-dark .paper-actions button[data-action=read].active { background: var(--blue); color: var(--on-accent); }
+.sl-theme-dark .paper-actions button[data-action=later]:is(:hover,.active,.loading) { color: var(--orange); }
+.sl-theme-dark .paper-actions button[data-action=read].loading { color: var(--orange); background: var(--orange-soft); }
+.sl-theme-dark .flight-mark { color: var(--on-accent); }
+
+/* Reports, including text highlighted before changing appearance. */
+.sl-theme-dark .report-row { background: var(--surface); }
+.sl-theme-dark .report-row:is(:hover,.active) { background: var(--blue-soft); border-color: #588a73; }
+.sl-theme-dark .report-row.highlighted { background: var(--orange-soft); border-color: #8f6d3e; }
+.sl-theme-dark .report-row.highlighted.active { border-color: var(--orange); }
+.sl-theme-dark .report-reader .markdown-body, .sl-theme-dark .markdown-body blockquote { color: var(--secondary); }
+.sl-theme-dark .markdown-body blockquote { background: var(--surface-soft); border-color: var(--blue); }
+.sl-theme-dark .markdown-body code { background: var(--blue-soft); color: var(--blue-600); }
+.sl-theme-dark .markdown-body pre { background: #0e1716; color: var(--text); }
+.sl-theme-dark .markdown-body pre code { background: transparent; color: inherit; }
+.sl-theme-dark .markdown-body a { color: var(--blue); }
+.sl-theme-dark [data-paperflow-annotation=backColor] { color: #1d302a; }
+.sl-theme-dark [data-paperflow-annotation=backColor] a { color: #1b5240; }
+.sl-theme-dark [data-paperflow-annotation=foreColor] { background: #f9faf5; border-radius: 2px; }
+.sl-theme-dark .report-context-menu button.danger { color: var(--red); }
+.sl-theme-dark .report-context-menu button.danger:hover { background: var(--red-soft); }
+.sl-theme-dark .report-context-menu button:hover { background: var(--raised); }
+.sl-theme-dark .annotation-toolbar { background: var(--raised); }
+.sl-theme-dark .annotation-swatch:is(.style-bold,.style-italic) { color: var(--text); background: var(--surface); }
+
+/* Knowledge graph, including the legend, inline labels, and evidence. */
+.sl-theme-dark .segmented button { color: var(--muted); }
+.sl-theme-dark .segmented button.active { color: var(--blue); background: var(--raised); }
+.sl-theme-dark .wiki-graph { background-color: var(--field); }
+.sl-theme-dark .graph-canvas::after { background: none; }
+.sl-theme-dark .graph-svg-link { stroke: #758e89; }
+.sl-theme-dark .graph-svg-link.strong { stroke: #83c5a8; }
+.sl-theme-dark .graph-svg-link.light { stroke: #59716d; }
+.sl-theme-dark .node-dot { border-color: var(--surface); }
+.sl-theme-dark :is(.graph-tools button,.graph-note,.graph-legend,.node-label) {
+  background: var(--raised);
+  border-color: var(--line-strong);
+  color: var(--secondary);
+}
+.sl-theme-dark .graph-node:is(.active,.core) .node-label { background: var(--blue-soft); color: var(--blue); border-color: var(--blue); }
+.sl-theme-dark .graph-node.topic { --node-color: var(--blue); }
+.sl-theme-dark .graph-node.method { --node-color: #d4c687; }
+.sl-theme-dark .graph-node.paper { --node-color: #8ebbd1; }
+.sl-theme-dark .graph-node.frontier { --node-color: var(--rust); }
+.sl-theme-dark .legend-dot.method { background: #d4c687; }
+.sl-theme-dark .legend-dot.paper { background: #8ebbd1; }
+.sl-theme-dark .legend-dot.frontier { background: var(--rust); }
+.sl-theme-dark .wiki-entry-body :is(h1,h2,h3), .sl-theme-dark .wiki-evidence-pane .result-item h3 { color: var(--text); }
+.sl-theme-dark .wiki-evidence-pane .related-head span { border-color: var(--line-strong); }
+
+/* Conversations, sources, profile, and feedback. */
+.sl-theme-dark .chat-switch { background: var(--surface); }
+.sl-theme-dark .chat-switch button[aria-pressed=true] { background: var(--raised); }
+.sl-theme-dark .chat-thread { background: var(--field); }
+.sl-theme-dark .message.assistant .bubble { background: var(--surface-soft); }
+.sl-theme-dark .message.user .bubble { background: var(--blue-soft); color: var(--text); border-color: #426052; }
+.sl-theme-dark .avatar { color: var(--on-accent); }
+.sl-theme-dark #clearChatHistoryBtn { color: var(--red); background: var(--red-soft); border-color: #995e53; }
+.sl-theme-dark .chat-session-button:is(.active,:hover) { background: var(--blue-soft); border-color: #588a73; }
+.sl-theme-dark .answer-meta .wiki { color: var(--green); }
+.sl-theme-dark .citation-ref:hover,.sl-theme-dark .mention-chip button { background: var(--raised); color: var(--blue); }
+.sl-theme-dark .source-card button,.sl-theme-dark .source-card a { color: var(--blue); }
+.sl-theme-dark .settings-index button[aria-pressed=true] { color: var(--on-accent); }
+.sl-theme-dark .setting-card:focus-within { border-color: var(--line-strong); }
+.sl-theme-dark .conference-source-item.active { background: var(--green-soft); border-color: #588a73; }
+.sl-theme-dark .conference-source-item.active .conference-meta em { color: var(--green); border-color: #588a73; }
+.sl-theme-dark .source-auth-panel:not([data-mode=credential]) .source-auth-fields input { background: var(--surface-soft); }
+.sl-theme-dark .source-mode-grid label:has(input:checked) { border-color: #588a73; background: var(--blue-soft); }
+.sl-theme-dark .feedback-toast { background: var(--raised); box-shadow: var(--shadow); }
+.sl-theme-dark :is(.paper-feedback-result,.direct-read-status) { color: var(--text); background: var(--blue-soft); }
+.sl-theme-dark :is(.feedback-toast,.paper-feedback-result,.direct-read-status).success { border-color: #588a73; border-left-color: var(--green); }
+.sl-theme-dark :is(.paper-feedback-result,.direct-read-status).success { background: var(--green-soft); }
+.sl-theme-dark :is(.feedback-toast,.paper-feedback-result,.direct-read-status).error { border-color: #995e53; border-left-color: var(--red); background: var(--red-soft); }
+.sl-theme-dark :is(.feedback-toast,.paper-feedback-result,.direct-read-status).warning { border-color: #8f6d3e; border-left-color: var(--orange); background: var(--orange-soft); }
+@media (max-width: 1023px) {
+  .sl-theme-dark .topbar-actions { background: var(--surface); border-color: var(--line-strong); }
+}
+@media (max-width: 800px) {
+  .sl-theme-dark .rail-nav { background: #162321f7; }
+  .sl-theme-dark .rail { background: var(--bg); }
+}
+@media (max-width: 640px) {
+  .sl-theme-dark .landscape { background-position: center, center, 54% center; }
+  .sl-theme-dark :lang(en) .landscape {
+    background-image:linear-gradient(90deg,#172c2d 0%,#172c2dee 42%,transparent 75%),
+      linear-gradient(172deg,#34495d 16%,#688690 53%,#a5bcb5 85%),url(assets/ridge.webp);
+  }
+}

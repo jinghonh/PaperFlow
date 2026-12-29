@@ -1,7 +1,7 @@
 # PaperFlow 本地 GUI
 
-这是 PaperFlow 的本地浏览器工作台，不额外引入前端依赖。它会启动一个
-Python 标准库 HTTP 服务，并从本目录提供静态 HTML/CSS/JS。
+这是 PaperFlow 的本地浏览器工作台。它会启动一个 Python 标准库 HTTP 服务。
+页面、组件、字体和插画都随包提供，启动 GUI 无需 Node.js 或访问公共 CDN。
 
 ```bash
 paperflow gui
@@ -85,6 +85,18 @@ PAPERFLOW_STORAGE_MONTHLY_SUBDIR=true
    勾选“同时尝试写入飞书文档”后，GUI 会在本地报告生成后尝试创建飞书文档。
 5. 检索或询问本地 PaperFlow Wiki。
 
+论文流页眉的日期指向当前推荐批次，点击可查看统计。下方日期、天数和「论文来源」
+用于下一次拉取。手机上可以从右上角的用户图标切换画像和语言。
+
+用 J / K 移动焦点，1 / 2 / 3 分别标记精读、不感兴趣、稍后看，U 撤销上次标记，
+H 切换「只看未处理」，按 ? 查看完整快捷键。未提交的选择暂存在当前标签页的
+`sessionStorage`，按用户和批次隔离，刷新页面可恢复。提交成功会清除草稿。
+系统启用「减少动态效果」后，工作台会跳过入场和标记动画。
+
+侧栏「外观」提供「跟随系统」「浅色」「深色」。窄屏下点击右上角用户图标即可找到。
+默认跟随系统，系统切换外观时页面即时更新。手动选择保存在当前浏览器本地，
+同一站点的标签页会同步。若浏览器禁用本地存储，仍可在当前页面切换。
+
 GUI 里的选择、标记“不感兴趣”和提交反馈，会和 CLI / 飞书反馈一样更新同一个
 `user_id` 对应的用户画像和 drift 状态。完整反馈闭环见
 [../../docs/feedback-loop.md](../../docs/feedback-loop.md)。
@@ -115,3 +127,23 @@ GUI 只提供一个调用入口：勾选“同时尝试写入飞书文档”后�
 飞书应用、`lark-cli`、云文档权限、文件夹 token 的配置独立维护，见
 [../../docs/feishu-doc-export.md](../../docs/feishu-doc-export.md)。如果飞书文档写入失败，
 本地 Markdown 仍会保留，GUI 会显示失败原因。
+
+## 维护前端
+
+日常修改集中在 `static/index.html`、`static/desktop.js`、`static/desktop.css`
+及布局文件 `static/journal.css`。外观偏好由 `static/theme.js` 在首屏渲染前读取，
+配色及外观控件样式在 `static/theme.css`。从仓库根目录进入 `ui/`，可重建 Shoelace、
+Lucide、Motion 和拉丁字体资源并运行浏览器测试。
+
+```bash
+cd ui
+npm ci
+npm run build
+npx playwright install chromium
+npm test
+```
+
+已有 Chrome 时可跳过下载，用 `CHROME_BIN=/usr/bin/google-chrome npm test`。
+修改 `ui/components.js` 或依赖后，将构建生成的 `static/assets/components.*`、
+相关字体和许可说明一并纳入版本管理。中文标题和界面使用 Noto Serif SC 与
+Noto Sans SC 的字形子集，其他字符回退到系统字体。字体授权见同目录 OFL 文件。

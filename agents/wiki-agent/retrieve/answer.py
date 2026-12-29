@@ -7,7 +7,8 @@ import os
 import time
 from typing import Any, Dict, Iterable, Iterator, List, Optional
 
-from paperflow.providers import build_llm_provider
+from paperflow import decisions
+from paperflow.providers import build_decision_provider, build_llm_provider
 
 
 wiki_db = importlib.import_module("skills.wiki-store.scripts.wiki_db")
@@ -146,10 +147,15 @@ def _prepare_hits(
         wiki_db.embed_nodes_for_user(user_id, limit=500)
     except Exception as exc:
         embedding_error = str(exc)
-    retrieved = wiki_db.search_nodes(user_id, question, limit=max(limit, limit + len(pinned_nodes or [])))
+    rerank = build_decision_provider("retrieval") is not None
+    pool_size = max(limit, 10) if rerank else limit
+    retrieved = wiki_db.search_nodes(user_id, question, limit=pool_size + len(pinned_nodes or []))
     if allowed_node_ids is not None:
         allowed = {str(node_id) for node_id in allowed_node_ids if str(node_id or "").strip()}
         retrieved = [node for node in retrieved or [] if str(node.get("node_id") or "") in allowed]
+    if rerank:
+        pinned_ids = {node.get("node_id") for node in pinned_nodes or []}
+        retrieved = decisions.rerank_nodes(question, [n for n in retrieved or [] if n.get("node_id") not in pinned_ids])
     return _merge_hits(pinned_nodes or [], retrieved, limit), embedding_error
 
 

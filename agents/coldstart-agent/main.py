@@ -36,6 +36,7 @@ except ImportError:
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(PROJECT_ROOT))
 
+from paperflow import decisions
 from paperflow.roles import roles_path
 
 ROLE_META_PATH = roles_path()
@@ -1539,6 +1540,13 @@ def parse_natural_language(text: str, use_llm: bool = True) -> Dict[str, Any]:
             seeded_weight = min(max(confidence * 0.8, 0.4), 0.5)
             core_directions[direction_key] = seeded_weight
             topic_weights[direction_key] = seeded_weight
+
+    if use_llm:
+        rejected = decisions.unsupported_topics(text, [k for k in core_directions if k not in exact_direction_hits])
+        for key in rejected:
+            core_directions.pop(key, None)
+            topic_weights.pop(key, None)
+        llm_directions = [d for d in llm_directions if d.get("name") not in rejected]
 
     methodology_preferences = _derive_methodology_preferences(text_lower)
     taste_profile = _build_taste_profile_from_methodology(methodology_preferences)

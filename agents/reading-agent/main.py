@@ -51,7 +51,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 # 使用 importlib 导入带连字符的模块
 import importlib
 
-from paperflow import env as shared_env, runtime
+from paperflow import decisions, env as shared_env, runtime
 
 # 飞书报告器
 feishu_reporter = importlib.import_module("deployments.feishu.feishu-reporter.scripts.feishu_reporter")
@@ -913,6 +913,16 @@ def calibrate_recommendation_label(paper: Dict[str, Any], proposed_label: Any, a
         proposed_rank = default_rank
 
     return _rank_label(min(max(proposed_rank, default_rank), max_rank))
+
+
+def _reading_advice_label(paper: Dict, label: str, checks: Dict) -> str:
+    """Limit a typed reading judgment to one step from the evidence-based label."""
+    advice = checks.get("reading")
+    if paper.get("category") == "must_read" or advice not in ("optional", "skim", "deep"):
+        return label
+    current = _label_rank(label)
+    target = {"optional": 0, "skim": 1, "deep": max(2, current)}[advice]
+    return _rank_label(max(current - 1, min(target, current + 1)))
 
 
 def build_recommendation_calibration_metadata(
@@ -4454,6 +4464,8 @@ def generate_reading_report(
         recommendation_label,
         payload.get("analysis_source"),
     )
+    checks = payload.get("decision_checks") or {}
+    recommendation_label = _reading_advice_label(paper, recommendation_label, checks)
     recommendation_score = _recommendation_score(recommendation_label)
     recommendation_display_label = _recommendation_display_label(recommendation_label, response_language=language)
     recommendation_stars = "★" * recommendation_score + "☆" * (5 - recommendation_score)
@@ -4480,6 +4492,11 @@ def generate_reading_report(
         f"{labels['model']} {generation_provider}/{generation_model}"
     )
     lines.append("")
+
+    if checks.get("support", 1) < 0.5:
+        lines.append("> Some claims may lack support in the available excerpts. Check the original paper."
+                     if is_en else "> 可用原文片段可能不足以支持部分结论，请对照原文核实。")
+        lines.append("")
 
     if report_style == "brief":
         lines.append("## Brief Scan")
@@ -4935,6 +4952,12 @@ def create_reading_report(
                 proposed_label,
                 report_payload.get("analysis_source"),
             )
+            checks = decisions.report_checks(enriched_paper, profile, report_payload, parsed_pdf)
+            if checks:
+                report_payload["decision_checks"] = checks
+                report_payload["recommendation_label"] = _reading_advice_label(
+                    enriched_paper, report_payload["recommendation_label"], checks
+                )
             report_payload["recommendation_calibration"] = build_recommendation_calibration_metadata(
                 enriched_paper,
                 proposed_label,

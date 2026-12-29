@@ -1,8 +1,7 @@
 # Provider Backends
 
-PaperFlow's `paperflow.providers` package wraps every LLM and embedding call
-behind two protocols. This page documents the supported backends and shows how
-to swap between them.
+PaperFlow's `paperflow.providers` package supports text generation, embeddings
+and optional [typed decisions](#decision-models). Each has independent settings.
 
 ## Why a provider abstraction
 
@@ -16,12 +15,13 @@ to swap between them.
 
 ## Configuration
 
-All provider selection happens through environment variables. Two top-level
-knobs:
+The desktop settings panel saves provider choices to the runtime `.env` file.
+The CLI reads the same variables.
 
 ```env
 PAPERFLOW_LLM_PROVIDER=openai
 PAPERFLOW_EMBED_PROVIDER=hash
+PAPERFLOW_DECISION_ENABLED=false
 ```
 
 `PAPERFLOW_*` variables are the canonical names for public configuration.
@@ -213,3 +213,62 @@ vectors = embed.embed_batch(["paper title 1", "paper title 2"])
 
 The protocol-based design keeps the surface tiny — typically a 30–60 line
 class plus one entry in each of the three places above.
+
+## Decision models
+
+Open **Settings → Decision model**. Select a provider, set the endpoint and
+model if needed, then click **Test connection**. The test sends a fixed example
+using the draft configuration, including when disabled. It does not save changes.
+Check **Enable**, select features and click **Save decision settings**. These
+settings apply to all users of this instance. Restart separate long-running
+processes to pick up changes. Refresh a cached daily list to request new rankings.
+
+| `PAPERFLOW_DECISION_PROVIDER` | Default model | Default base URL or required input |
+| --- | --- | --- |
+| `clef` | `clef-flash` | `http://127.0.0.1:11434/v1` for [local Ollama](https://docs.ollama.com/capabilities/decision) |
+| `jev` | `jev-latest` | `https://api.typesafe.ai/v1` for [TypeSafe System One](https://docs.typesafe.ai/primitives/choice) |
+| `openai` | `gpt-6-luna` | `https://api.openai.com/v1` for [OpenAI Decisions](https://developers.openai.com/api/docs/guides/decisions) |
+| `systemone` | Required | Enter the base URL of a compatible server, including its API version |
+
+Set `PAPERFLOW_DECISION_MODEL` and `PAPERFLOW_DECISION_BASE_URL` to override defaults.
+PaperFlow appends `/systemone` or `/decisions` unless already present. For
+[Cloudflare Workers AI](https://developers.cloudflare.com/workers-ai/models/clef-flash/)
+use `clef` with the complete endpoint
+`https://api.cloudflare.com/client/v4/accounts/<account_id>/ai/run/@cf/cloudflare/clef-flash`
+and the matching model name. Put the token in `PAPERFLOW_DECISION_API_KEY`.
+Local Ollama needs a running decision-capable server and a downloaded model.
+No model is downloaded by PaperFlow. Leave the key empty for a keyless local
+service. Use HTTPS for remote endpoints. Re-enter or clear the key when
+changing providers or endpoints. Keep the runtime `.env` private.
+
+### Feature and data controls
+
+`PAPERFLOW_DECISION_ENABLED` defaults to `false`. When enabled,
+`PAPERFLOW_DECISION_FEATURES` is a comma-separated list. The default is
+`route,ranking,reading`. Set `none` to disable all tasks. Each selected task
+sends its evidence to the configured endpoint.
+
+| Feature | Evidence and effect |
+| --- | --- |
+| `route` | Classifies chat text as general, local Wiki or recent reading. Explicit mentions and user-selected scopes take precedence. |
+| `ranking` | Rates titles and abstract excerpts against top profile topics. Changes the ranking score by at most 0.10 after eligibility filtering. Keeps must-read priority, original match scores, source constraints and topic diversity. |
+| `reading` | Uses the same evidence to add reading advice to daily cards and adjust new report labels by at most one level. User-requested reading still runs. |
+| `retrieval` | Reranks up to ten visible Wiki excerpts against the question. Pinned references stay first. |
+| `intent` | Checks free-text preference requests in the coordinator, including temporary constraints. Existing topic names and aliases ground suggested changes. |
+| `profile` | Checks inferred directions against cold-start descriptions. Explicit matches and manual edits are preserved. |
+| `drift` | Compares short- and long-term topics when a shift is detected. Scales the temporary ranking bonus only. |
+| `review` | Compares new report claims against limited abstract and PDF excerpts. Flags possible gaps for verification. This is a partial evidence check. |
+| `notes` | When note sync review is enabled, assesses a staged Markdown diff excerpt for loss. Advisory only. Existing deletion checks remain in force. |
+
+`PAPERFLOW_DECISION_LIMIT` sets the number of non-mandatory daily candidates
+to assess per ranking pass (1–32, default 12, batches of four).
+`PAPERFLOW_DECISION_TIMEOUT` is the HTTP timeout per call (1–60 seconds, default 8).
+`PAPERFLOW_DECISION_THRESHOLD` defaults to 0.7 (0.5–1). Choice and score use
+provider confidence. Binary questions use the larger of the two probabilities.
+Tune this threshold against labeled examples. It does not measure observed accuracy.
+
+By default `PAPERFLOW_DECISION_FALLBACK=existing` keeps the existing flow on
+uncertainty, refusal, invalid responses or outages. With `llm`, low-confidence
+judgments also send the evidence to the configured text LLM for an independent
+vote. Only agreeing votes are accepted. This can add cost and latency.
+Refusals and missing answers are never submitted for a second vote.

@@ -40,6 +40,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 # 使用 importlib 导入带连字符的模块
 import importlib
 
+from paperflow import decisions
+
 # 数据库操作
 db_ops = importlib.import_module("skills.storage-helper.scripts.db_ops")
 get_profile = db_ops.get_profile
@@ -1420,6 +1422,14 @@ def parse_profile_update_request(text: str, profile: Optional[Dict[str, Any]] = 
             weight_match.group("topic"),
         )
 
+    # Explicit commands and numeric replies stay local. For free text, only
+    # match stored topic names verbatim. New topics still need extraction.
+    intent = None
+    if not re.fullmatch(r"[0-9，,\s-]+|all red|all lock|none|全部|没有", cleaned, re.I):
+        intent = decisions.profile_intent(cleaned)
+    if intent == "temporary":
+        return None
+
     negative_interest_match = PROFILE_NEGATIVE_INTEREST_RE.search(cleaned)
     if negative_interest_match:
         return build_profile_update_result(
@@ -1468,6 +1478,15 @@ def parse_profile_update_request(text: str, profile: Optional[Dict[str, Any]] = 
             "increase",
             focus_match.group("topic").removesuffix("更多"),
         )
+
+    if intent in {"increase", "decrease"} and profile:
+        topics = set(profile.get("core_directions") or {}) | set(profile.get("topic_weights") or {})
+        matches = [key for key in topics if any(
+            len(alias) >= 2 and re.search(r"(?<![a-z0-9])" + re.escape(alias) + r"(?![a-z0-9])", cleaned, re.I)
+            for alias in iter_topic_aliases(key)
+        )]
+        if len(matches) == 1:
+            return build_profile_update_result("adjust_interest", intent, matches[0])
 
     llm_result = _parse_profile_update_with_llm(cleaned, profile=profile)
     if llm_result:

@@ -21,7 +21,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, date
 from pathlib import Path
 from typing import Any, Callable, List, Dict, Optional, Set, Tuple
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from collections import defaultdict
 
 # 加载 .env 文件
@@ -38,7 +38,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 import importlib
 
 from paperflow import env as shared_env, roles, runtime
-from paperflow.providers import load_provider_config
+from paperflow import decisions
+from paperflow.providers import build_decision_provider, load_provider_config
 
 # 导入多个数据源
 arxiv_fetcher = importlib.import_module("skills.arxiv-fetcher.scripts.fetch_arxiv")
@@ -432,6 +433,12 @@ def daily_settings_signature(profile: Dict, weights: Dict) -> str:
         "allow_stale": _env_bool(ALLOW_STALE_DAILY_FALLBACK_ENV),
         "conference_access": os.environ.get("PAPERFLOW_CONFERENCE_ACCESS_MODE", "public"),
     }
+    provider = build_decision_provider("ranking", "reading", "drift")
+    if provider:
+        cfg = provider.config
+        inputs["decision"] = (cfg.provider, cfg.model, cfg.base_url, cfg.limit, cfg.threshold, cfg.fallback,
+                              (config.llm_provider, config.llm_model) if cfg.fallback == "llm" else None,
+                              sorted(cfg.features & {"ranking", "reading", "drift"}))
     return hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
 
 
@@ -492,13 +499,19 @@ class PaperWithScore:
     drift_topics: Optional[List[str]] = None
     reading_signal_bonus: float = 0.0
     reading_signal_topics: Optional[List[str]] = None
+    decision: Dict = field(default_factory=dict)
+    rank_score: Optional[float] = None
+
+    @property
+    def ranking_score(self):
+        return self.score if self.rank_score is None else self.rank_score
 
 
 def _hard_priority_tuple(paper_with_score: PaperWithScore) -> tuple:
     """Sort must-read hits ahead of all other candidates, then by score."""
     return (
         1 if paper_with_score.category == "must_read" else 0,
-        float(paper_with_score.score),
+        float(paper_with_score.ranking_score),
         float(paper_with_score.relevance_signal),
     )
 
@@ -740,7 +753,7 @@ def apply_source_diversity_quota(
 
     bucket_order = sorted(
         buckets.keys(),
-        key=lambda bucket: buckets[bucket][0].score if buckets[bucket] else 0.0,
+        key=lambda bucket: buckets[bucket][0].ranking_score if buckets[bucket] else 0.0,
         reverse=True,
     )
     max_per_bucket = max(min_per_bucket, math.ceil(len(remainder) * max_share))
@@ -822,8 +835,8 @@ def apply_mmr_topic_diversity(
                 (_topic_jaccard_similarity(item.paper, selected_item.paper) for selected_item in selected),
                 default=0.0,
             )
-            mmr_score = relevance_weight * float(item.score) - diversity_weight * redundancy
-            return (mmr_score, float(item.score), float(item.relevance_signal))
+            mmr_score = relevance_weight * float(item.ranking_score) - diversity_weight * redundancy
+            return (mmr_score, float(item.ranking_score), float(item.relevance_signal))
 
         best = max(remaining, key=mmr_key)
         selected.append(best)
@@ -1492,6 +1505,8 @@ def sort_and_categorize(
         except Exception as exc:
             print(f"  Progress callback error: {exc}")
 
+    if papers and (multiplier := decisions.drift_multiplier(profile)) != 1.0:
+        weights = dict(weights, drift_bonus_shifting=weights.get("drift_bonus_shifting", 0.08) * multiplier)
     directions = expand_direction_terms(profile.get("topic_weights") or {}) if _env_bool("PAPERFLOW_EXPAND_TOPICS") else {}
     def search_text(value: str) -> str:
         return " " + re.sub(r"[\W_]+", " ", value.casefold().replace("optimisation", "optimization")).strip() + " "
@@ -1531,11 +1546,14 @@ def sort_and_categorize(
     result.sort(key=lambda x: x.score, reverse=True)
 
     result = categorize_papers_by_rank(result, profile, weights)
+    decisions.assess_papers(result, profile)
     result.sort(key=_hard_priority_tuple, reverse=True)
     result = apply_source_diversity_quota(result, weights)
     result = apply_mmr_topic_diversity(result, weights)
+    reranked = any(item.rank_score is not None for item in result)
     result = apply_push_count_limit(result, weights)
-    result.sort(key=_hard_priority_tuple, reverse=True)
+    if not reranked:
+        result.sort(key=_hard_priority_tuple, reverse=True)
     for rank, item in enumerate(result, start=1):
         emit({"phase": "ranked", "rank": rank, "paper": item.paper, "score": item.score, "category": item.category})
 
@@ -1784,6 +1802,7 @@ def _save_push_batch(user_id: str, push_id: str, items: List[PaperWithScore], ba
             metadata = {
                 **batch,
                 "score": item.score, "category": item.category, "relevance_signal": item.relevance_signal,
+                **({"decision": item.decision, "ranking_score": item.ranking_score} if item.decision else {}),
                 "rank": rank, "paper_url": paper.get("paper_url") or paper.get("url"),
                 "venue": paper.get("venue") or paper.get("journal"),
                 **{key: paper.get(key) for key in (

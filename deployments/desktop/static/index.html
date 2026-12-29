@@ -2,66 +2,95 @@
 <html lang="zh-CN">
   <head>
     <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+    <meta name="theme-color" content="#f8f8f4">
+    <script src="theme.js"></script>
     <title>PaperFlow 本地工作台</title>
     <link rel="icon" href="favicon.svg" type="image/svg+xml">
+    <link rel="preload" as="image" href="assets/ridge.webp">
+    <link rel="stylesheet" href="assets/components.css">
     <link rel="stylesheet" href="desktop.css">
+    <link rel="stylesheet" href="journal.css">
+    <link rel="stylesheet" href="theme.css">
   </head>
-  <body>
+  <body data-page="papers">
     <a class="skip-to-content" href="#mainContent">跳到主要内容</a>
     <div class="app-shell">
       <aside class="rail" aria-label="PaperFlow 导航">
         <div class="brand-lockup" aria-label="PaperFlow">
-          <div class="brand-mark">PF</div>
+          <img src="favicon.svg" width="36" height="36" alt="">
           <span>PaperFlow</span>
         </div>
 
         <nav class="rail-nav" aria-label="主要功能">
           <button class="rail-item active" data-view="papers" type="button" title="论文流">
-            <span class="rail-icon" aria-hidden="true">▤</span>
+            <span class="rail-icon" aria-hidden="true" data-glyph="Newspaper"></span>
             <span>论文流</span>
           </button>
           <button class="rail-item" data-view="reports" type="button" title="精读报告">
-            <span class="rail-icon" aria-hidden="true">▱</span>
+            <span class="rail-icon" aria-hidden="true" data-glyph="BookOpenText"></span>
             <span>精读报告</span>
           </button>
           <button class="rail-item" data-view="wiki" type="button" title="知识 Wiki">
-            <span class="rail-icon" aria-hidden="true">◎</span>
+            <span class="rail-icon" aria-hidden="true" data-glyph="Network"></span>
             <span>知识Wiki</span>
           </button>
           <button class="rail-item" data-view="chat" type="button" title="对话问答">
-            <span class="rail-icon" aria-hidden="true">◌</span>
+            <span class="rail-icon" aria-hidden="true" data-glyph="MessagesSquare"></span>
             <span>对话</span>
           </button>
           <button class="rail-item" data-view="settings" type="button" title="设置">
-            <span class="rail-icon" aria-hidden="true">⚙</span>
+            <span class="rail-icon" aria-hidden="true" data-glyph="Settings2"></span>
             <span>设置</span>
           </button>
         </nav>
 
+        <button id="profileToggle" type="button" data-glyph="CircleUserRound" aria-expanded="false" aria-controls="profileControls" aria-label="用户画像"></button>
+        <div class="topbar-actions" id="profileControls">
+          <fieldset class="theme-picker">
+            <legend id="themeLabel">外观</legend>
+            <span id="themeChoice"></span>
+            <div class="theme-options">
+              <label title="跟随系统">
+                <input name="theme" type="radio" value="system" checked aria-label="跟随系统">
+                <span data-glyph="Monitor"></span>
+              </label>
+              <label title="浅色">
+                <input name="theme" type="radio" value="light" aria-label="浅色">
+                <span data-glyph="Sun"></span>
+              </label>
+              <label title="深色">
+                <input name="theme" type="radio" value="dark" aria-label="深色">
+                <span data-glyph="Moon"></span>
+              </label>
+            </div>
+          </fieldset>
+          <label class="language-picker">
+            <span id="languageLabel">语言</span>
+            <select id="languageSelect" aria-label="选择界面语言">
+              <option value="zh">中文</option>
+              <option value="en">English</option>
+            </select>
+          </label>
+          <label class="user-picker">
+            <span>用户画像</span>
+            <select id="userSelect" aria-label="选择用户画像"></select>
+          </label>
+          <button id="refreshUsersBtn" class="icon-button" type="button" title="刷新用户" aria-label="刷新用户" data-glyph="RefreshCw"></button>
+          <div role="status" class="status-pill" id="statusText">就绪</div>
+        </div>
         <div class="rail-health" id="healthText">检查运行环境</div>
       </aside>
 
       <main class="workspace" id="mainContent" tabindex="-1">
         <header class="topbar">
+          <div class="landscape" aria-hidden="true"></div>
           <div class="topbar-title">
             <p id="pageKicker">Today's Papers</p>
             <h1 id="pageTitle">论文推荐</h1>
-          </div>
-          <div class="topbar-actions">
-            <label class="language-picker">
-              <span id="languageLabel">语言</span>
-              <select id="languageSelect" aria-label="选择界面语言">
-                <option value="zh">中文</option>
-                <option value="en">English</option>
-              </select>
-            </label>
-            <label class="user-picker">
-              <span>用户画像</span>
-              <select id="userSelect" aria-label="选择用户画像"></select>
-            </label>
-            <button id="refreshUsersBtn" class="icon-button" type="button" title="刷新用户" aria-label="刷新用户">↻</button>
-            <div class="status-pill" id="statusText">就绪</div>
+            <button type="button" id="batchDetails" aria-haspopup="dialog">
+              <span data-glyph="Layers3"></span><span id="batchLabel">当前批次</span><span data-glyph="ChevronRight"></span>
+            </button>
           </div>
         </header>
 
@@ -69,67 +98,29 @@
           <div class="recommend-layout">
             <div class="paper-main">
               <div class="control-strip">
-                <button class="icon-button" type="button" id="prevDayBtn" title="上一天" aria-label="上一天">←</button>
-                <input id="paperDate" type="date" aria-label="论文日期">
-                <button class="icon-button" type="button" id="nextDayBtn" title="下一天" aria-label="下一天">→</button>
-                <label class="days-control">
-                  <span>近</span>
-                  <input id="daysInput" type="number" min="1" max="14" value="1" aria-label="拉取天数">
-                  <span>天</span>
-                </label>
+                <button id="dateToggle" type="button" aria-controls="dateRange" aria-expanded="false">
+                  <span data-glyph="CalendarDays"></span><span id="dateLabel"></span>
+                </button>
+                <div id="dateRange">
+                  <button class="icon-button" type="button" id="prevDayBtn" title="上一天" aria-label="上一天" data-glyph="ChevronLeft"></button>
+                  <input id="paperDate" type="date" aria-label="论文日期">
+                  <button class="icon-button" type="button" id="nextDayBtn" title="下一天" aria-label="下一天" data-glyph="ChevronRight"></button>
+                  <label class="days-control">
+                    <span>近</span>
+                    <input id="daysInput" type="number" min="1" max="14" value="1" aria-label="拉取天数">
+                    <span>天</span>
+                  </label>
+                </div>
+                <button type="button" id="openSources" aria-haspopup="dialog"><span data-glyph="SlidersHorizontal"></span><span id="sourceTitle">论文来源</span><span id="sourceCount"></span></button>
                 <button id="runDailyBtn" class="primary" type="button">拉取今日论文</button>
               </div>
-
-              <div class="metric-strip">
-                <div><span>当前批次候选</span><strong id="candidateStat">-</strong><em>篇</em></div>
-                <div><span>推荐数</span><strong id="filteredStat">-</strong><em>篇</em></div>
-                <div><span>已标记精读</span><strong id="selectedStat">0</strong><em>篇</em></div>
-                <div><span>知识节点</span><strong id="wikiNodeStat">-</strong><em>个</em></div>
-              </div>
-
-              <div class="source-config">
-                <div class="source-toolbar">
-                  <div>
-                    <strong>论文来源</strong>
-                    <span>离线版可组合 arXiv、会议、期刊与自定义 RSS。</span>
-                  </div>
-                  <div class="button-row">
-                    <button id="selectAllSourcesBtn" type="button">全选</button>
-                    <button id="clearSourcesBtn" type="button">清空</button>
-                  </div>
-                </div>
-                <div class="source-grid">
-                  <div class="source-group">
-                    <div class="source-head">
-                      <strong>arXiv</strong>
-                      <button class="mini-button" data-source-toggle="arxivCategories" type="button">切换</button>
-                    </div>
-                    <div id="arxivCategories" class="choice-list empty">正在加载分类</div>
-                  </div>
-                  <div class="source-group">
-                    <div class="source-head">
-                      <strong>会议</strong>
-                      <button class="mini-button" data-source-toggle="conferenceSources" type="button">切换</button>
-                    </div>
-                    <div id="conferenceSources" class="choice-list empty">正在加载会议</div>
-                  </div>
-                  <div class="source-group">
-                    <div class="source-head">
-                      <strong>期刊</strong>
-                      <button class="mini-button" data-source-toggle="journalSources" type="button">切换</button>
-                    </div>
-                    <div id="journalSources" class="choice-list empty">正在加载期刊</div>
-                  </div>
-                </div>
-              </div>
-
-              <div id="pushMeta" class="meta-line" role="status" aria-live="polite">尚未加载推荐批次。</div>
 
               <div class="triage-bar">
                 <div id="triageProgress" class="triage-progress" role="progressbar" aria-valuemin="0" aria-valuenow="0" aria-valuemax="0" hidden>
                   <span id="triageProgressText" class="triage-progress-text">已处理 0 / 0 篇</span>
                 </div>
                 <div class="triage-controls">
+                  <button id="undoTriage" type="button" data-glyph="Undo2" disabled aria-label="撤销"></button>
                   <button id="hideTriagedToggle" class="mini-button" type="button" aria-pressed="false">只看未处理</button>
                   <button id="shortcutHelpToggle" class="mini-button" type="button" title="键盘快捷键">按 ? 查看键盘快捷键</button>
                 </div>
@@ -137,9 +128,10 @@
 
               <div id="paperList" class="paper-list empty" role="list">请先拉取今日论文，或加载最近一次推荐。</div>
 
+              <div id="triageEmpty" hidden role="status"></div>
               <div class="submit-bar">
                 <div>
-                  <strong id="selectionSummary">0 篇待精读，0 篇不感兴趣</strong>
+                  <strong id="selectionSummary" aria-live="polite">0 篇待精读，0 篇不感兴趣</strong>
                   <p>选择会写入本地反馈；精读报告会进入报告库，并成为 Wiki 的候选知识条目。</p>
                   <div id="paperFeedbackResult" class="paper-feedback-result" role="status" aria-live="polite" hidden></div>
                 </div>
@@ -183,6 +175,10 @@
             </aside>
 
             <article class="report-reader">
+              <button id="toggleImport" type="button" aria-controls="importPanel" aria-expanded="false">
+                <span data-glyph="Plus"></span><span>新建精读</span>
+              </button>
+              <button type="button" id="backToList"><span data-glyph="ArrowLeft"></span><span>报告列表</span></button>
               <div class="reader-head">
                 <div>
                   <h2 id="reportViewerTitle">选择一篇报告</h2>
@@ -210,7 +206,7 @@
               </div>
               <div id="reportViewerBody" class="markdown-body empty">尚未选择报告。</div>
 
-              <div class="direct-read-grid">
+              <div class="direct-read-grid" id="importPanel">
                 <div class="direct-card">
                   <h3>精读 arXiv</h3>
                   <input id="directArxivId" placeholder="2606.03963 或 https://arxiv.org/abs/2606.03963">
@@ -281,8 +277,13 @@
         </section>
 
         <section id="chat" class="view" data-title="对话问答" data-kicker="Chat & Ask">
-          <div class="chat-layout">
-            <aside class="chat-history-pane">
+          <div class="chat-switch" role="group" aria-label="对话">
+            <button type="button" data-panel="history" aria-controls="historyPane" aria-pressed="false"><span data-glyph="History"></span><span>历史</span></button>
+            <button type="button" data-panel="thread" aria-controls="threadPane" aria-pressed="true"><span data-glyph="MessageCircle"></span><span>对话</span></button>
+            <button type="button" data-panel="sources" aria-controls="sourcesPane" aria-pressed="false"><span data-glyph="Library"></span><span>引用与范围</span></button>
+          </div>
+          <div class="chat-layout" data-panel-active="thread">
+            <aside class="chat-history-pane" id="historyPane">
               <div class="chat-history-head">
                 <div>
                   <h2>历史对话</h2>
@@ -296,7 +297,7 @@
               <div id="chatHistoryList" class="chat-history-list empty">暂无历史对话。</div>
             </aside>
 
-            <div class="chat-main">
+            <div class="chat-main" id="threadPane">
               <div class="chat-thread" id="chatThread">
                 <div class="message assistant">
                   <div class="avatar">AI</div>
@@ -313,7 +314,7 @@
               </div>
             </div>
 
-            <aside class="source-pane">
+            <aside class="source-pane" id="sourcesPane">
               <h2>参考文献</h2>
               <div id="chatSources" class="source-list"></div>
               <h2>对话范围</h2>
@@ -325,6 +326,7 @@
         </section>
 
         <section id="settings" class="view" data-title="设置" data-kicker="Settings">
+          <nav class="settings-index" aria-label="设置"></nav>
           <div class="settings-grid">
             <section class="setting-card settings-model">
               <div class="setting-card-head">
@@ -344,9 +346,65 @@
               <pre id="providerTestOutput" class="answer empty">尚未运行提供商测试。</pre>
             </section>
 
-            <section class="setting-card settings-source">
+            <section class="setting-card settings-decision">
               <div class="setting-card-head">
                 <span>3</span>
+                <h2 data-en="Decision model">决策模型</h2>
+                <label class="decision-toggle"><input id="decisionEnabled" form="decisionForm" type="checkbox"><strong data-en="Enable">启用</strong></label>
+              </div>
+              <form id="decisionForm" autocomplete="off">
+                <div class="decision-fields">
+                  <label><span data-en="Provider">提供商</span>
+                    <select id="decisionProvider">
+                      <option value="clef">Clef / Clef-flash</option>
+                      <option value="jev">TypeSafe Jev</option>
+                      <option value="openai">OpenAI Decisions</option>
+                      <option value="systemone" data-en="Custom System One">自定义 System One</option>
+                    </select>
+                  </label>
+                  <label><span data-en="Model">模型名称</span><input id="decisionModel" spellcheck="false"></label>
+                  <label class="decision-url"><span data-en="Base URL or full endpoint">Base URL 或完整接口地址</span><input id="decisionUrl" type="url" spellcheck="false"></label>
+                  <label><span>API Key</span><input id="decisionKey" type="password" autocomplete="new-password" placeholder="独立密钥" data-en-placeholder="Separate key"></label>
+                </div>
+                <p id="decisionEndpointHint"></p>
+                <div class="decision-fields numeric">
+                  <label><span data-en="Min confidence">最低置信度</span><input id="decisionThreshold" type="number" min="0.5" max="1" step="0.01" required></label>
+                  <label><span data-en="Timeout (s)">超时（秒）</span><input id="decisionTimeout" type="number" min="1" max="60" step="any" required></label>
+                  <label><span data-en="Paper limit">候选论文上限</span><input id="decisionLimit" type="number" min="1" max="32" required></label>
+                </div>
+                <label class="decision-fallback"><span data-en="If confidence is low">低置信度处理</span>
+                  <select id="decisionFallback">
+                    <option value="existing" data-en="Keep original behavior">沿用原流程</option>
+                    <option value="llm" data-en="Ask the current LLM to confirm">由当前 LLM 独立复核</option>
+                  </select>
+                </label>
+                <p id="decisionPrivacy" hidden data-en="Review also sends the evidence to your configured LLM. Only matching judgments are used.">复核会将相同材料发给当前 LLM，仅在两者判断一致时采纳。</p>
+                <fieldset>
+                  <legend data-en="Use for">应用范围</legend>
+                  <div class="decision-options">
+                    <label><input type="checkbox" value="route"><span data-en="Chat routing">问答路由</span></label>
+                    <label><input type="checkbox" value="ranking"><span data-en="Paper ranking">论文精排</span></label>
+                    <label><input type="checkbox" value="reading"><span data-en="Reading advice">阅读建议</span></label>
+                    <label><input type="checkbox" value="retrieval"><span data-en="Wiki reranking">Wiki 检索重排</span></label>
+                    <label><input type="checkbox" value="intent"><span data-en="Preference intent">偏好意图识别</span></label>
+                    <label><input type="checkbox" value="profile"><span data-en="Initial interests">冷启动画像</span></label>
+                    <label><input type="checkbox" value="drift"><span data-en="Interest shifts">兴趣漂移</span></label>
+                    <label><input type="checkbox" value="review"><span data-en="Report checks">报告证据检查</span></label>
+                    <label><input type="checkbox" value="notes"><span data-en="Note sync review">笔记同步校对</span></label>
+                  </div>
+                </fieldset>
+                <p data-en="Selected tasks may send questions, topics, abstracts or note excerpts to this endpoint. Unresolved questions and errors keep the original behavior. Testing sends only a sample.">按所选功能向该接口发送问题、研究方向、论文摘要或笔记片段。无法判断或调用失败时沿用原流程。测试仅发送示例。</p>
+                <div class="button-row">
+                  <button id="testDecisionBtn" type="button" data-en="Test connection">测试连接</button>
+                  <button id="saveDecisionBtn" class="primary" type="submit" data-en="Save decision settings">保存决策设置</button>
+                </div>
+                <output id="decisionStatus" role="status"></output>
+              </form>
+            </section>
+
+            <section class="setting-card settings-source">
+              <div class="setting-card-head">
+                <span>4</span>
                 <h2>论文来源</h2>
               </div>
               <div class="source-settings">
@@ -388,11 +446,12 @@
               <div id="customSourcesList" class="rss-stack">
                 <div><span>rss</span><strong>https://arxiv.org/rss/cs.CL</strong><button data-remove-source type="button">×</button></div>
               </div>
+              <button class="primary mobile-save" type="button">保存设置</button>
             </section>
 
             <section class="setting-card profile-card settings-profile">
               <div class="setting-card-head">
-                <span>6</span>
+                <span>7</span>
                 <h2>研究画像</h2>
                 <small id="profileSyncStatus">选择用户后自动加载画像</small>
               </div>
@@ -407,7 +466,7 @@
 
             <section class="setting-card settings-report">
               <div class="setting-card-head">
-                <span>4</span>
+                <span>5</span>
                 <h2>报告与 Wiki</h2>
               </div>
               <div class="segmented preference-tabs">
@@ -422,6 +481,7 @@
                 <label class="checkline"><input id="wikiIngestSetting" type="checkbox" checked> Wiki 自动增量归档</label>
                 <label class="checkline"><input id="notesGitLlmReviewSetting" type="checkbox" checked> GitHub 同步前启用 LLM 校对</label>
               </div>
+              <button class="primary mobile-save" type="button">保存设置</button>
             </section>
 
             <section class="setting-card settings-storage">
@@ -445,7 +505,7 @@
 
             <section class="setting-card settings-advanced">
               <div class="setting-card-head">
-                <span>5</span>
+                <span>6</span>
                 <h2>高级参数</h2>
               </div>
               <label class="advanced-row">每日推荐上限 <input id="dailyLimitInput" type="number" min="1" max="1000" value="30"></label>
@@ -460,9 +520,60 @@
       </main>
     </div>
 
+    <sl-drawer id="sourceDrawer" label="论文来源">
+      <div class="source-config">
+        <div class="source-toolbar">
+          <div>
+            <strong>论文来源</strong>
+            <span>离线版可组合 arXiv、会议、期刊与自定义 RSS。</span>
+          </div>
+          <div class="button-row">
+            <button id="selectAllSourcesBtn" type="button">全选</button>
+            <button id="clearSourcesBtn" type="button">清空</button>
+          </div>
+        </div>
+        <div class="source-grid">
+          <div class="source-group">
+            <div class="source-head">
+              <strong>arXiv</strong>
+              <button class="mini-button" data-source-toggle="arxivCategories" type="button">切换</button>
+            </div>
+            <div id="arxivCategories" class="choice-list empty">正在加载分类</div>
+          </div>
+          <div class="source-group">
+            <div class="source-head">
+              <strong>会议</strong>
+              <button class="mini-button" data-source-toggle="conferenceSources" type="button">切换</button>
+            </div>
+            <div id="conferenceSources" class="choice-list empty">正在加载会议</div>
+          </div>
+          <div class="source-group">
+            <div class="source-head">
+              <strong>期刊</strong>
+              <button class="mini-button" data-source-toggle="journalSources" type="button">切换</button>
+            </div>
+            <div id="journalSources" class="choice-list empty">正在加载期刊</div>
+          </div>
+        </div>
+      </div>
+
+      <button slot="footer" type="button" class="primary" id="finishSources">完成</button>
+    </sl-drawer>
+    <sl-dialog id="batchDialog" label="当前批次">
+      <div class="metric-strip">
+        <div><span>当前批次候选</span><strong id="candidateStat">-</strong><em>篇</em></div>
+        <div><span>推荐数</span><strong id="filteredStat">-</strong><em>篇</em></div>
+        <div><span>已标记精读</span><strong id="selectedStat">0</strong><em>篇</em></div>
+        <div><span>知识节点</span><strong id="wikiNodeStat">-</strong><em>个</em></div>
+      </div>
+
+      <div id="pushMeta" class="meta-line" role="status" aria-live="polite">尚未加载推荐批次。</div>
+
+    </sl-dialog>
     <div id="feedbackToast" class="feedback-toast" role="status" aria-live="polite" hidden></div>
     <div id="shortcutHelp" class="shortcut-overlay" hidden></div>
 
+    <script src="assets/components.js"></script>
     <script src="desktop.js"></script>
   </body>
 </html>
